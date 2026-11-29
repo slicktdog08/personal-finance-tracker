@@ -24,6 +24,7 @@ import type { DocumentKind } from "@/server/lib/documents/sniff";
 import { DocumentSheet } from "./DocumentSheet";
 import { KIND_META, KIND_OPTIONS, formatBytes } from "./kinds";
 import { Uploader, type UploadSummary } from "./Uploader";
+import { Backfill } from "./Backfill";
 
 export function DocumentsView({
   items: itemsProp,
@@ -45,6 +46,7 @@ export function DocumentsView({
   const [summary, setSummary] = useState<UploadSummary>({ failures: [], already: [] });
   const [openId, setOpenId] = useState<number | null>(null);
   const [showUpload, setShowUpload] = useState(items.length === 0);
+  const [showBackfill, setShowBackfill] = useState(false);
 
   const accountOptions = useMemo<SelectOption[]>(
     () => [{ value: "", label: "No account" }, ...accounts.map((a) => ({ value: String(a.id), label: a.name }))],
@@ -118,6 +120,13 @@ export function DocumentsView({
       ) : showUpload ? (
         <Card
           title="Add documents"
+          meta={
+            items.length === 0 && !showBackfill ? (
+              <button type="button" className="text-accent-text hover:underline" onClick={() => setShowBackfill(true)}>
+                Already imported statements? Attach them instead
+              </button>
+            ) : undefined
+          }
           action={
             items.length > 0 ? <IconButton icon="x" label="Close" size="sm" onClick={() => setShowUpload(false)} /> : null
           }
@@ -125,14 +134,20 @@ export function DocumentsView({
           <Uploader onUploaded={onUploaded} />
         </Card>
       ) : (
-        !reviewing && (
-          <div className="flex justify-end">
+        !reviewing &&
+        !showBackfill && (
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="secondary" icon="file-spreadsheet" onClick={() => setShowBackfill(true)}>
+              Attach past statements
+            </Button>
             <Button icon="upload" onClick={() => setShowUpload(true)}>
               Upload
             </Button>
           </div>
         )
       )}
+
+      {showBackfill && !uploadsDisabled && <Backfill onClose={() => setShowBackfill(false)} />}
 
       {reviewing ? (
         <Notice

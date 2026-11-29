@@ -85,6 +85,24 @@ For S3-compatible stores (Cloudflare R2, MinIO, Backblaze B2), also set `DOCUMEN
 
 Deleting a document removes the file for good; the transactions it produced stay.
 
+## Statements you imported before Documents existed
+
+**Documents → Attach past statements.** Drop the statement PDFs you already imported (a whole
+folder is fine). Each file is matched to what its import wrote, and nothing is imported twice:
+
+| Shown as | What it means | Default |
+|---|---|---|
+| Imported | Its transactions are in the app (same dedup hashes), or an import of the same filename holds the same rows | Attach to its import |
+| Partly imported | Some of it is in the app | Attach (says how much is missing) |
+| Account has this period | Not imported as a file, but the account has that period from bank sync or CSV | Store with the account |
+| Never imported | Nothing in the app for it | **You choose**: store only, import it, or skip |
+| Not a known statement | No import parser reads it | **You choose**: store or skip |
+| Already in Documents | Nothing left to add | Nothing to do |
+
+*Import it* takes the file to the Import page for the usual review; committing it there keeps
+the PDF too. Files you don't decide on aren't kept. Apply works the matches out again from the
+stored file on the server, so links never depend on what the browser sends.
+
 ## What gets stored
 
 - **Statement imports.** When a PDF is parsed, it's stored as *pending*. Committing the import

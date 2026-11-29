@@ -7,6 +7,7 @@ import { decryptDocument, encryptDocument, hasDocumentKey, sha256Hex } from "@/s
 import { configuredBackend, documentStore } from "@/server/lib/documents/storage";
 import { contentDisposition, safeFilename, sniffMime } from "@/server/lib/documents/sniff";
 import { classifyDocument } from "@/server/lib/documents/classify";
+import { batchFitsPeriod, defaultAction, describeFile, fileStatus, type BackfillSection } from "@/server/lib/documents/backfill";
 
 const KEY = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const OTHER = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
@@ -165,5 +166,57 @@ describe("document classification", () => {
   test("future years are not taken as the tax year", () => {
     assert.equal(classifyDocument("1099-B.pdf", "Tax Year 2099").taxYear, 2099); // explicitly tagged wins
     assert.equal(classifyDocument("1099-B.pdf", "printed 2999 copies, 2023").taxYear, 2023);
+  });
+});
+
+describe("backfill matching", () => {
+  const sec = (over: Partial<BackfillSection>): BackfillSection => ({
+    accountNumber: "1111",
+    accountId: 1,
+    accountName: "Card A ··1111",
+    periodStart: "2026-05-01",
+    periodEnd: "2026-05-31",
+    institution: "Bank",
+    txnCount: 10,
+    matchedCount: 10,
+    batchIds: [7],
+    match: "rows",
+    ...over,
+  });
+
+  test("file status from its sections", () => {
+    assert.equal(fileStatus([sec({})], true), "matched");
+    assert.equal(fileStatus([sec({}), sec({ match: "balance", txnCount: 0, matchedCount: 0, batchIds: [] })], true), "matched");
+    assert.equal(fileStatus([sec({ match: "filename" })], true), "matched");
+    assert.equal(fileStatus([sec({ matchedCount: 6 })], true), "partial");
+    assert.equal(fileStatus([sec({}), sec({ match: "none", matchedCount: 0, batchIds: [] })], true), "partial");
+    assert.equal(fileStatus([sec({ match: "covered", matchedCount: 0, batchIds: [] })], true), "covered");
+    assert.equal(fileStatus([sec({ match: "covered" }), sec({ match: "none" })], true), "partial");
+    assert.equal(fileStatus([sec({ match: "none", matchedCount: 0, batchIds: [] })], true), "not-imported");
+    assert.equal(fileStatus([], false), "unrecognized");
+    assert.equal(fileStatus([], true), "unrecognized");
+  });
+
+  test("files the app can place get an action; the rest wait for the user", () => {
+    assert.equal(defaultAction("matched", false), "attach");
+    assert.equal(defaultAction("partial", false), "attach");
+    assert.equal(defaultAction("covered", false), "store");
+    assert.equal(defaultAction("not-imported", false), null);
+    assert.equal(defaultAction("unrecognized", false), null);
+    assert.equal(defaultAction("matched", true), "skip");
+  });
+
+  test("descriptions say what's missing", () => {
+    assert.match(describeFile("partial", [sec({ matchedCount: 7 })]), /3 transactions not in the app/);
+    assert.match(describeFile("matched", [sec({ match: "filename" })]), /filename/);
+    assert.equal(describeFile("not-imported", []), "Never imported");
+  });
+
+  test("a batch found by filename must sit inside the statement period (±3 days)", () => {
+    assert.equal(batchFitsPeriod({ minDate: "2026-05-02", maxDate: "2026-06-02" }, "2026-05-01", "2026-05-31"), true);
+    assert.equal(batchFitsPeriod({ minDate: "2025-05-02", maxDate: "2025-05-30" }, "2026-05-01", "2026-05-31"), false);
+    assert.equal(batchFitsPeriod({ minDate: "2026-05-02", maxDate: "2026-06-05" }, "2026-05-01", "2026-05-31"), false);
+    assert.equal(batchFitsPeriod({ minDate: null, maxDate: null }, "2026-05-01", "2026-05-31"), false);
+    assert.equal(batchFitsPeriod({ minDate: "2026-05-02", maxDate: "2026-05-30" }, null, null), true);
   });
 });

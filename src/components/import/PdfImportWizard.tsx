@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { FileDropzone } from "@/components/import/FileDropzone";
 import {
   parsePdfStatements,
@@ -31,6 +31,7 @@ import { ImportSteps } from "@/components/import/ImportSteps";
 import { reviewMeta } from "@/components/import/ImportWizard";
 import Link from "next/link";
 import { batchFiles, toPayload } from "@/lib/file-upload";
+import { takeImportHandoff } from "@/lib/import-handoff";
 
 interface Account {
   id: number;
@@ -209,6 +210,12 @@ export function PdfImportWizard({
         : "Rule removed.",
     );
   }
+
+  // Statements handed over from Documents (backfill): read them as if they'd been dropped here.
+  useEffect(() => {
+    const handed = takeImportHandoff();
+    if (handed.length) void onFiles(handed);
+  }, []);
 
   async function onFiles(files: File[]) {
     if (!files.length) return;
