@@ -26,6 +26,7 @@ import type {
 import { requireSession } from "@/server/auth/session";
 import { dayBefore, planBalanceWrites, statementPoints } from "@/server/lib/pdf/balances";
 import { attachPendingMatches } from "@/server/pending";
+import { statementTitle } from "@/server/lib/documents/classify";
 import {
   documentsEnabled,
   linkStatementDocument,
@@ -207,9 +208,17 @@ export async function parsePdfStatements(files: PdfFileInput[]): Promise<ParsedS
     let storageNote: string | null = null;
     if (documentsEnabled()) {
       try {
+        const ends = results.map((r) => r.meta.periodEnd).filter((d): d is string => !!d).sort();
         documentId = (
-          // Its own copy: pdf.js may have detached the buffer it parsed.
-          await storeDocument({ bytes: Buffer.from(f.dataB64, "base64"), filename: f.name, kind: "statement", source: "import", status: "pending" })
+          await storeDocument({
+            // Its own copy: pdf.js may have detached the buffer it parsed.
+            bytes: Buffer.from(f.dataB64, "base64"),
+            filename: f.name,
+            title: statementTitle(results[0].meta.institution, ends[ends.length - 1] ?? null),
+            kind: "statement",
+            source: "import",
+            status: "pending",
+          })
         ).id;
       } catch (e) {
         storageNote = `The PDF could not be kept in Documents: ${e instanceof Error ? e.message : String(e)}`;

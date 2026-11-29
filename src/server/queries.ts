@@ -1,5 +1,6 @@
 import "server-only";
 import { ruleFromRow, type CategoryRule } from "@/server/lib/categorize";
+import { getStatementDocsByBatch } from "@/server/documents";
 import { db } from "@/server/db";
 import {
   periods,
@@ -1030,6 +1031,7 @@ export async function getTransactions(filters: TxFilters = {}) {
       periodLabel: periods.label,
       pending: transactions.pending,
       source: transactions.source,
+      importBatchId: transactions.importBatchId,
     })
     .from(transactions)
     .leftJoin(accounts, eq(accounts.id, transactions.accountId))
@@ -1039,7 +1041,12 @@ export async function getTransactions(filters: TxFilters = {}) {
     .limit(filters.limit ?? 500);
   // Split parts, so every list of transactions can show (and edit) them.
   const pieces = await getSplitsFor(rows.map((r) => r.id));
-  return rows.map((r) => ({ ...r, splits: pieces.get(r.id) ?? [] }));
+  const docs = await getStatementDocsByBatch(rows.map((r) => r.importBatchId ?? 0));
+  return rows.map(({ importBatchId, ...r }) => ({
+    ...r,
+    splits: pieces.get(r.id) ?? [],
+    statementDocumentId: importBatchId ? (docs.get(importBatchId) ?? null) : null,
+  }));
 }
 
 export async function getDistinctTxCategories() {
@@ -1309,6 +1316,7 @@ export async function getTransactionsPage(q: TxQuery) {
       accountType: accounts.accountType,
       pending: transactions.pending,
       source: transactions.source,
+      importBatchId: transactions.importBatchId,
       // Cash bookkeeping, null on the vast majority of rows: how much of this withdrawal has
       // been tied to purchases, and how much of this wallet purchase has been funded.
       allocated: sql<string | null>`${wa.allocated}`,
@@ -1330,7 +1338,13 @@ export async function getTransactionsPage(q: TxQuery) {
   // The pieces themselves, only for the split rows on this page.
   const splitIds = baseRows.filter((r) => r.split != null).map((r) => r.id);
   const pieces = splitIds.length ? await getSplitsFor(splitIds) : new Map<number, SplitPiece[]>();
-  const rows = baseRows.map((r) => ({ ...r, splits: pieces.get(r.id) ?? [] }));
+  const docs = await getStatementDocsByBatch(baseRows.map((r) => r.importBatchId ?? 0));
+  const rows = baseRows.map(({ importBatchId, ...r }) => ({
+    ...r,
+    splits: pieces.get(r.id) ?? [],
+    // The stored statement PDF this row was imported from (documents vault), if any.
+    statementDocumentId: importBatchId ? (docs.get(importBatchId) ?? null) : null,
+  }));
 
   return {
     rows,

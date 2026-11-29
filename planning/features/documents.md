@@ -1,6 +1,6 @@
 # Documents vault
 
-Status: **phase 1 in progress** (storage + encryption + store-on-import)
+Status: **phases 1–2 built** (storage + encryption + store-on-import; `/documents` with multi-file upload). Phase 3 (backfill) next.
 
 Decisions (2026-11-29): the owner's install uses S3; `DOCUMENT_ENCRYPTION_KEY` is a required env
 var (document storage is off until it's set, never auto-generated); backfill asks per file about

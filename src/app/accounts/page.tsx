@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Card, EmptyState, Glyph, Icon, Money, PageHeader, StatTile, buttonClass } from "@/components/ds";
 import { SetupNotice } from "@/components/SetupNotice";
 import { AccountCard } from "@/components/accounts/AccountCard";
+import { getStatementsByAccount } from "@/server/documents";
 import { AddAccount } from "@/components/accounts/AddAccount";
 import { AddAsset } from "@/components/accounts/AddAsset";
 import { MergeAccounts } from "@/components/accounts/MergeAccounts";
@@ -25,9 +26,9 @@ export const dynamic = "force-dynamic";
 const wholeUsd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
 export default async function AccountsPage() {
-  let assets, accounts, balances, usage, lastTxn, syncInfo, holdings, trades, aliases;
+  let assets, accounts, balances, usage, lastTxn, syncInfo, holdings, trades, aliases, statements;
   try {
-    [assets, accounts, balances, usage, lastTxn, syncInfo, holdings, trades, aliases] = await Promise.all([
+    [assets, accounts, balances, usage, lastTxn, syncInfo, holdings, trades, aliases, statements] = await Promise.all([
       getAssets(),
       getAccounts(),
       getAccountBalances(),
@@ -37,6 +38,7 @@ export default async function AccountsPage() {
       getInvestmentHoldings(),
       getInvestmentTrades(),
       getAccountAliases(),
+      getStatementsByAccount(),
     ]);
   } catch (e) {
     return <SetupNotice error={e} />;
@@ -150,6 +152,7 @@ export default async function AccountsPage() {
       holdings={holdings.filter((h) => h.accountId === a.id)}
       trades={trades.filter((t) => t.accountId === a.id)}
       formerNumbers={aliases.get(a.id)}
+      statements={statements.get(a.id)}
     />
   );
 
