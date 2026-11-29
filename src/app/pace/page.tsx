@@ -80,17 +80,48 @@ export default async function PacePage() {
 
       <div className="grid gap-5 lg:grid-cols-3">
         <Card title="Daily discretionary spend" meta={`last ${long} days`} className="lg:col-span-2">
-          <PaceDailyBars points={bars} target={day.target} breakEven={day.breakEven} highlight={ind.bigNights.map((b) => b.date)} />
+          <PaceDailyBars
+            points={bars}
+            target={day.target}
+            breakEven={day.breakEven}
+            breakEvenActual={day.incomeSource === "planned" ? day.breakEvenActual : null}
+            highlight={ind.bigNights.map((b) => b.date)}
+          />
         </Card>
         <Card title="Allowance">
           <div className="grid gap-2 text-sm">
-            <Row label={`Income (trailing ${cfg.baselineDays}d, per month)`} value={<Money value={day.income} kind="neutral" />} />
+            <Row
+              strong={day.incomeSource === "planned"}
+              label={`Planned income (${monthName(day.date)})`}
+              value={day.plannedIncome != null ? <Money value={day.plannedIncome} kind="neutral" /> : <span className="text-fg-3">not set</span>}
+            />
+            <Row
+              strong={day.incomeSource === "actual"}
+              label={`Actual income (trailing ${cfg.baselineDays}d, per month)`}
+              value={<Money value={day.actualIncome} kind="neutral" />}
+            />
+            {day.plannedIncome != null && (
+              <Row
+                label="Actual vs planned"
+                value={<Money value={day.actualIncome - day.plannedIncome} kind={day.actualIncome - day.plannedIncome < 0 ? "over" : "income"} />}
+              />
+            )}
+            <p className="text-xs text-fg-3">
+              {day.incomeSource === "planned"
+                ? "The allowance uses planned income, so a one-off deposit doesn't raise it."
+                : day.plannedIncome == null && cfg.incomeBasis === "planned"
+                  ? "No planned income for this month (budget or pay schedule), so the allowance uses actual."
+                  : "The allowance uses actual income (Settings → Spending pace)."}
+            </p>
             <Row label="Fixed costs" value={<Money value={-day.fixed} kind="muted" />} />
             <Row label="Essentials" value={<Money value={-day.essentials} kind="muted" />} />
             <Row label={`Savings target (${cfg.savingsPct}%)`} value={<Money value={-day.savings} kind="muted" />} />
             <hr className="border-line" />
             <Row strong label="Break-even per day" value={<Money value={day.breakEven} kind="neutral" />} />
             <Row strong label="Target per day" value={<Money value={day.target} kind="neutral" />} />
+            {day.incomeSource === "planned" && (
+              <Row label="Break-even on actual income" value={<Money value={day.breakEvenActual} kind="muted" />} />
+            )}
             <hr className="border-line" />
             <Row label="Projected month-end net" value={<Money value={ind.monthEnd.projectedNet} kind={ind.monthEnd.projectedNet < 0 ? "over" : "income"} />} />
             <Row label={`Cost of carrying debt (${cfg.windows.mid}d)`} value={<Money value={-ind.carryingCost} kind="muted" />} />
@@ -197,6 +228,10 @@ export default async function PacePage() {
       )}
     </div>
   );
+}
+
+function monthName(iso: string): string {
+  return new Date(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
 }
 
 function Row({ label, value, strong }: { label: string; value: React.ReactNode; strong?: boolean }) {

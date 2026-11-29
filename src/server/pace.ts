@@ -5,6 +5,7 @@ import { appSettings } from "@/server/db/schema";
 import { paceLedger, paceSyncFreshness } from "@/server/queries";
 import { toNum } from "@/server/lib/money";
 import { todayIso } from "@/server/lib/pay-schedule";
+import { monthIncome } from "@/server/lib/budget";
 import { upsertInsights } from "@/server/lib/advisor/store";
 import {
   REPLAY_DAYS,
@@ -71,6 +72,12 @@ async function savePaceState(s: PaceState): Promise<void> {
   await writeSetting(PACE_STATE_KEY, { ...s, notified: s.notified.slice(-50) });
 }
 
+const nextMonth = (m: string) => {
+  const y = Number(m.slice(0, 4));
+  const mo = Number(m.slice(5, 7));
+  return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`;
+};
+
 /** Ledger rows → engine inputs. */
 export async function loadPaceInputs(from: string, to: string): Promise<PaceInputs & { depositMatch: string | null }> {
   const ledger = await paceLedger(from, to);
@@ -110,6 +117,14 @@ export async function loadPaceInputs(from: string, to: string): Promise<PaceInpu
     closedOn: r.asOf,
     balance: toNum(r.balance) ?? 0,
   }));
+  // Planned income per month: the budget's own figure where one is set, else the pay schedule's
+  // take-home × paydays that month (the same default the budget wizard offers).
+  const plannedIncome = new Map<string, number>();
+  const budgetIncome = new Map(ledger.budgetIncome.map((b) => [b.label, b.plannedIncome]));
+  for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = nextMonth(m)) {
+    const v = budgetIncome.get(m) ?? monthIncome(ledger.paySchedule, Number(m.slice(0, 4)), Number(m.slice(5, 7)));
+    if (v != null && v > 0) plannedIncome.set(m, v);
+  }
   return {
     txns,
     bills: ledger.billRows.map((b) => ({ id: b.id, name: b.name, isCardPayment: cardBills.has(b.id) })),
@@ -117,6 +132,7 @@ export async function loadPaceInputs(from: string, to: string): Promise<PaceInpu
     oneOffs: ledger.oneOffRows.map((o) => ({ txnId: o.txnId, mode: (o.mode === "exclude" ? "exclude" : "spread") as OneOffMode, note: o.note })),
     statements,
     historyStart: ledger.firstDate && ledger.firstDate > from ? ledger.firstDate : from,
+    plannedIncome,
     depositMatch: ledger.depositMatch,
   };
 }

@@ -3841,7 +3841,7 @@ export async function paceLedger(from: string, to: string) {
     transferPartnerId: transactions.transferPartnerId,
     pending: transactions.pending,
   };
-  const [own, pieces, billRows, cardBillRows, instanceRows, statementRows, first, oneOffRows, schedule] = await Promise.all([
+  const [own, pieces, billRows, cardBillRows, instanceRows, statementRows, first, oneOffRows, schedule, budgetIncomeRows] = await Promise.all([
     db
       .select({ ...base, category: transactions.category, amount: sql<string>`${ownShare(wa, st)}` })
       .from(transactions)
@@ -3874,8 +3874,14 @@ export async function paceLedger(from: string, to: string) {
       .where(and(eq(accounts.accountType, "Credit"), eq(accountBalances.source, "statement"), gte(accountBalances.asOf, from), lte(accountBalances.asOf, to))),
     db.select({ d: sql<string | null>`MIN(${transactions.txnDate})` }).from(transactions),
     db.select({ txnId: paceOneOffs.txnId, mode: paceOneOffs.mode, note: paceOneOffs.note }).from(paceOneOffs),
-    db.select({ depositMatch: paySchedule.depositMatch }).from(paySchedule).where(eq(paySchedule.active, true)).limit(1),
+    db.select().from(paySchedule).where(eq(paySchedule.active, true)).limit(1),
+    db
+      .select({ label: periods.label, plannedIncome: budgets.plannedIncome })
+      .from(budgets)
+      .innerJoin(periods, eq(periods.id, budgets.periodId))
+      .where(and(gte(periods.label, from.slice(0, 7)), lte(periods.label, to.slice(0, 7)))),
   ]);
+  const ps = schedule[0];
   return {
     own,
     pieces,
@@ -3885,7 +3891,11 @@ export async function paceLedger(from: string, to: string) {
     statementRows,
     firstDate: first[0]?.d ?? null,
     oneOffRows,
-    depositMatch: schedule[0]?.depositMatch ?? null,
+    depositMatch: ps?.depositMatch ?? null,
+    paySchedule: ps
+      ? { frequency: ps.frequency as PayFrequency, dayOne: ps.dayOne, dayTwo: ps.dayTwo, anchorDate: ps.anchorDate, takeHome: toNum(ps.takeHome) }
+      : null,
+    budgetIncome: budgetIncomeRows.map((r) => ({ label: r.label, plannedIncome: toNum(r.plannedIncome) })),
   };
 }
 

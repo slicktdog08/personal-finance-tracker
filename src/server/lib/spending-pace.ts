@@ -31,6 +31,12 @@ export interface PaceConfig {
   excludedCategories: string[];
   /** Credits in these categories are income. */
   incomeCategories: string[];
+  /**
+   * Which income sets the allowance. "planned" = the month's planned income (the budget's, else
+   * pay schedule × paydays), falling back to actual when a month has none; "actual" = the trailing
+   * deposits. Planned keeps a one-off deposit (a tax refund, a bonus) from inflating the allowance.
+   */
+  incomeBasis: IncomeBasis;
   /** Interest and fees: shown as "cost of carrying debt", never in discretionary. */
   carryingCategories: string[];
   /** Uncategorized debits on a cash account matching this are card payments, not spending. */
@@ -75,12 +81,15 @@ export interface PaceConfig {
   digestTime: string;
 }
 
+export type IncomeBasis = "planned" | "actual";
+
 export const DEFAULT_PACE_CONFIG: PaceConfig = {
   savingsPct: 20,
   essentialsCategories: ["Food/Groceries", "Gas", "Essentials"],
   fixedCategories: ["Housing", "Utilities"],
   excludedCategories: ["Transfer", "Debt Repayment", "Investing", "Savings"],
   incomeCategories: ["Deposit"],
+  incomeBasis: "planned",
   carryingCategories: ["Interest", "Fees", "Interest/Rewards"],
   cardPaymentPattern: "(card|crd|credit).{0,24}(payment|pmt|pymt)|(payment|pmt|pymt).{0,24}(card|crd)|autopay|epay",
   cardCreditPaymentPattern: "payment|pymt|pmt|thank you|autopay",
@@ -130,6 +139,7 @@ export function normalizePaceConfig(raw: unknown): PaceConfig {
     fixedCategories: strList(r.fixedCategories, d.fixedCategories),
     excludedCategories: strList(r.excludedCategories, d.excludedCategories),
     incomeCategories: strList(r.incomeCategories, d.incomeCategories),
+    incomeBasis: r.incomeBasis === "actual" || r.incomeBasis === "planned" ? r.incomeBasis : d.incomeBasis,
     carryingCategories: strList(r.carryingCategories, d.carryingCategories),
     cardPaymentPattern: str(r.cardPaymentPattern, d.cardPaymentPattern),
     cardCreditPaymentPattern: str(r.cardCreditPaymentPattern, d.cardCreditPaymentPattern),
@@ -206,6 +216,8 @@ export interface PaceInputs {
   statements?: CardStatement[];
   /** First date the ledger is trusted to be complete; baselines never reach before it. */
   historyStart: string;
+  /** "YYYY-MM" → that month's planned take-home (budget's planned income, else pay schedule). */
+  plannedIncome?: Map<string, number>;
 }
 
 // ---- Date helpers ------------------------------------------------------------------------
@@ -482,6 +494,14 @@ export function allowances(income: number, fixed: number, essentials: number, sa
 interface Baselines extends Allowances {
   /** Days of history behind the baseline (less than baselineDays near the start of data). */
   coveredDays: number;
+  /** Trailing actual income per month, whichever basis set `income`. */
+  actualIncome: number;
+  /** The month's planned income, or null when none is entered. */
+  plannedIncome: number | null;
+  /** Which one `income` (and so break-even and target) came from. */
+  incomeSource: IncomeBasis;
+  /** Break-even per day had actual income been the basis. */
+  breakEvenActual: number;
 }
 
 function baselinesAt(s: Series, inp: PaceInputs, cfg: PaceConfig, i: number): Baselines {
@@ -497,7 +517,11 @@ function baselinesAt(s: Series, inp: PaceInputs, cfg: PaceConfig, i: number): Ba
   const total = sumRange(s.income, lo, i);
   const smooth = smoothedPayroll(inWindow);
   const payrollTotal = inWindow.reduce((t, p) => t + p.amount, 0);
-  const income = smooth != null ? smooth + (total - payrollTotal) * perMonth : total * perMonth;
+  const actualIncome = smooth != null ? smooth + (total - payrollTotal) * perMonth : total * perMonth;
+  const plannedRaw = inp.plannedIncome?.get(monthOf(date));
+  const plannedIncome = plannedRaw != null && plannedRaw > 0 ? plannedRaw : null;
+  const incomeSource: IncomeBasis = cfg.incomeBasis === "planned" && plannedIncome != null ? "planned" : "actual";
+  const income = incomeSource === "planned" ? plannedIncome! : actualIncome;
 
   const essentials = Math.max(0, sumRange(s.essential, lo, i) * perMonth);
 
@@ -517,7 +541,14 @@ function baselinesAt(s: Series, inp: PaceInputs, cfg: PaceConfig, i: number): Ba
   }
   fixed += Math.max(0, sumRange(s.fixedCat, lo, i) * perMonth);
 
-  return { ...allowances(income, fixed, essentials, cfg.savingsPct), coveredDays: covered };
+  return {
+    ...allowances(income, fixed, essentials, cfg.savingsPct),
+    coveredDays: covered,
+    actualIncome: round2(actualIncome),
+    plannedIncome: plannedIncome != null ? round2(plannedIncome) : null,
+    incomeSource,
+    breakEvenActual: round2((actualIncome - fixed - essentials) / DAYS_PER_MONTH),
+  };
 }
 
 // ---- Status machine ----------------------------------------------------------------------
@@ -625,7 +656,12 @@ export interface PaceDay extends DayFacts {
   spend: number;
   charges: number;
   carrying: number;
+  /** Monthly income behind today's allowance (planned or actual — see `incomeSource`). */
   income: number;
+  actualIncome: number;
+  plannedIncome: number | null;
+  incomeSource: IncomeBasis;
+  breakEvenActual: number;
   fixed: number;
   essentials: number;
   savings: number;
@@ -673,6 +709,10 @@ export function replayPace(inp: PaceInputs, cfg: PaceConfig, evalFrom: string, t
       charges: s.count[i],
       carrying: round2(s.carrying[i]),
       income: b.income,
+      actualIncome: b.actualIncome,
+      plannedIncome: b.plannedIncome,
+      incomeSource: b.incomeSource,
+      breakEvenActual: b.breakEvenActual,
       fixed: b.fixed,
       essentials: b.essentials,
       savings: b.savings,
