@@ -9,6 +9,7 @@ import { formatDate } from "@/server/lib/period";
 import { monthlyInterest, payoffProgress } from "@/server/lib/debt";
 import { ACCOUNT_TYPES, BALANCE_SOURCES, CASH_ACCOUNT_TYPES, CREDIT_ACCOUNT_TYPES, LIABILITY_ACCOUNT_TYPES, RETIREMENT_ACCOUNT_TYPES } from "@/constants/enums";
 import { updateAccount, addAccountBalance, deleteAccountBalance } from "@/server/actions/accounts";
+import { ArchiveAccountButton } from "@/components/accounts/ArchiveAccount";
 import { Field, Glyph, Icon, IconButton, Input, Money, ProgressBar, Select, Button, cx } from "@/components/ds";
 import { accountGlyph, accountMaskLine } from "./account-glyph";
 
@@ -62,6 +63,7 @@ export function AccountCard({
   holdings = [],
   trades = [],
   formerNumbers = [],
+  archived = false,
 }: {
   account: AccountInfo;
   balances: BalanceRow[];
@@ -73,6 +75,8 @@ export function AccountCard({
   trades?: TradeRow[];
   /** Numbers of accounts merged into this one; statements carrying them still import here. */
   formerNumbers?: string[];
+  /** Archived accounts sit in the page's Archived section and offer Unarchive instead. */
+  archived?: boolean;
   /** Present when a bank-sync account feeds this one (settings → Bank Sync). */
   sync?: { provider: string; enabled: boolean; lastSyncedAt: string | null; enrollmentStatus: string } | null;
 }) {
@@ -185,6 +189,7 @@ export function AccountCard({
           <span className="mp-listrow__sub truncate">
             {accountMaskLine({ ...account, accountType: type || null })}
             {syncText && ` · ${syncText}`}
+            {archived && " · archived"}
           </span>
         </span>
         <span className="mp-listrow__end">
@@ -252,6 +257,9 @@ export function AccountCard({
                 </Link>
               </>
             )}
+            <span className="ml-auto">
+              <ArchiveAccountButton accountId={account.id} archived={archived} />
+            </span>
           </div>
 
           {(isCash || isRetirement) && (
