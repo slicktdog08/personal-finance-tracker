@@ -50,6 +50,11 @@ Tone is part of the spec: factual, no guilt, no exclamation marks; numbers, not 
   Paychecks (matched by the pay schedule's deposit pattern) are smoothed: same-week deposits merge
   into one paycheck, then *median paycheck × 30.4 / median spacing*. So six vs seven biweekly
   checks in the window, or a three-check month, don't move it. Other income is a plain average.
+  That is **actual income**. With `incomeBasis: "planned"` (the default) the allowance uses the
+  month's **planned income** instead — the budget's `planned_income`, else pay schedule take-home ×
+  paydays that month — so a one-off deposit (a tax refund, a bonus) can't inflate break-even for
+  the next 90 days. A month with no planned income falls back to actual. Both figures are shown,
+  with a dotted "break-even on actual income" line on the daily chart.
 - **Fixed** — for each bill that isn't a card payment: this month's instance amount when it has
   one (> 0, not cancelled, not No Balance/Skipped/Suspended), else that bill's own linked spend
   averaged over the window. Plus spend in `fixedCategories` (default Housing, Utilities) that no

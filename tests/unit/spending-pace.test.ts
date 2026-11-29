@@ -131,6 +131,45 @@ describe("allowance math", () => {
 
   test("fewer than three paychecks: no smoothing (caller falls back to the plain average)", () => {
     assert.equal(smoothedPayroll([{ date: "2026-01-02", amount: 2000 }]), null);
+  });});
+
+describe("income basis", () => {
+  const refund = () =>
+    txn({ date: "2026-05-10", amount: 3000, direction: "Credit", category: "Deposit", description: "SAMPLE TAX REFUND", ...CHECKING });
+
+  test("planned income sets the allowance, so a one-off deposit doesn't raise it", () => {
+    const w = world({ start: "2026-01-01", end: "2026-05-31", daily: 20, extra: [refund()] });
+    w.plannedIncome = new Map([["2026-05", 4300]]);
+    const d = replayPace(w, cfg, "2026-05-31", "2026-05-31").days[0];
+    assert.equal(d.incomeSource, "planned");
+    assert.equal(d.income, 4300);
+    assert.equal(d.plannedIncome, 4300);
+    // The refund still shows in actual income and its own break-even line.
+    assert.ok(d.actualIncome > INCOME + 900, `actual ${d.actualIncome}`);
+    assert.ok(d.breakEvenActual > d.breakEven);
+  });
+
+  test("a month with no planned income falls back to actual", () => {
+    const w = world({ start: "2026-01-01", end: "2026-05-31", daily: 20 });
+    w.plannedIncome = new Map([["2026-04", 4300]]);
+    const d = replayPace(w, cfg, "2026-05-31", "2026-05-31").days[0];
+    assert.equal(d.incomeSource, "actual");
+    assert.equal(d.plannedIncome, null);
+    assert.equal(d.income, d.actualIncome);
+  });
+
+  test("incomeBasis 'actual' ignores planned income for the allowance but still reports it", () => {
+    const w = world({ start: "2026-01-01", end: "2026-05-31", daily: 20, extra: [refund()] });
+    w.plannedIncome = new Map([["2026-05", 4300]]);
+    const d = replayPace(w, { ...cfg, incomeBasis: "actual" }, "2026-05-31", "2026-05-31").days[0];
+    assert.equal(d.incomeSource, "actual");
+    assert.equal(d.income, d.actualIncome);
+    assert.equal(d.plannedIncome, 4300);
+  });
+
+  test("incomeBasis normalizes: unknown values become the default (planned)", () => {
+    assert.equal(normalizePaceConfig({ incomeBasis: "nope" }).incomeBasis, "planned");
+    assert.equal(normalizePaceConfig({ incomeBasis: "actual" }).incomeBasis, "actual");
   });
 });
 

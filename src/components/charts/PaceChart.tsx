@@ -12,8 +12,9 @@ export interface PacePoint {
 const TARGET = "var(--mp-ok)";
 const BREAK_EVEN = "var(--mp-danger)";
 const INK = "var(--mp-accent)";
+const ACTUAL = "var(--mp-text-3)";
 
-function Legend({ target, breakEven }: { target: number; breakEven: number }) {
+function Legend({ target, breakEven, breakEvenActual }: { target: number; breakEven: number; breakEvenActual?: number | null }) {
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-fg-3">
       <span className="inline-flex items-center gap-1.5">
@@ -22,6 +23,11 @@ function Legend({ target, breakEven }: { target: number; breakEven: number }) {
       <span className="inline-flex items-center gap-1.5">
         <span className="inline-block w-3 border-t-2 border-dashed" style={{ borderColor: BREAK_EVEN }} /> Break-even {formatMoney(breakEven)}
       </span>
+      {breakEvenActual != null && (
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block w-3 border-t-2 border-dotted" style={{ borderColor: ACTUAL }} /> Break-even on actual income {formatMoney(breakEvenActual)}
+        </span>
+      )}
     </div>
   );
 }
@@ -53,13 +59,26 @@ export function PaceSparkline({ points, target, breakEven, label }: { points: Pa
 }
 
 /** One bar per day (net discretionary) with the target and break-even lines across. */
-export function PaceDailyBars({ points, target, breakEven, highlight = [] }: { points: PacePoint[]; target: number; breakEven: number; highlight?: string[] }) {
+export function PaceDailyBars({
+  points,
+  target,
+  breakEven,
+  breakEvenActual = null,
+  highlight = [],
+}: {
+  points: PacePoint[];
+  target: number;
+  breakEven: number;
+  /** A second, dotted break-even from actual income, when the allowance is set from planned. */
+  breakEvenActual?: number | null;
+  highlight?: string[];
+}) {
   const width = 640;
   const height = 180;
   const padB = 18;
   const padT = 6;
   if (!points.length) return <p className="text-sm text-fg-3">No days to show yet.</p>;
-  const max = Math.max(...points.map((p) => p.value), breakEven, 1) * 1.08;
+  const max = Math.max(...points.map((p) => p.value), breakEven, breakEvenActual ?? 0, 1) * 1.08;
   const slot = width / points.length;
   const bw = Math.max(2, slot * 0.68);
   const y = (v: number) => padT + (1 - Math.max(0, v) / max) * (height - padT - padB);
@@ -91,8 +110,11 @@ export function PaceDailyBars({ points, target, breakEven, highlight = [] }: { p
         })}
         <line x1={0} x2={width} y1={y(target)} y2={y(target)} stroke={TARGET} strokeWidth={1.25} strokeDasharray="5 4" />
         <line x1={0} x2={width} y1={y(breakEven)} y2={y(breakEven)} stroke={BREAK_EVEN} strokeWidth={1.25} strokeDasharray="5 4" />
+        {breakEvenActual != null && (
+          <line x1={0} x2={width} y1={y(breakEvenActual)} y2={y(breakEvenActual)} stroke={ACTUAL} strokeWidth={1.25} strokeDasharray="1.5 3" />
+        )}
       </svg>
-      <Legend target={target} breakEven={breakEven} />
+      <Legend target={target} breakEven={breakEven} breakEvenActual={breakEvenActual} />
     </div>
   );
 }

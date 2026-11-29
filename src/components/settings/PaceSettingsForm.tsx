@@ -30,6 +30,12 @@ export function PaceSettingsForm({ initial, categories }: { initial: PaceConfig;
         <Field label="Savings target (% of income)">
           <input type="number" min={0} max={90} step={1} className="mp-input w-28" value={cfg.savingsPct} onChange={num("savingsPct")} />
         </Field>
+        <Field label="Income basis" hint="Planned uses the month's budget income (or pay schedule × paydays), so a one-off deposit like a tax refund doesn't raise the allowance. Actual averages the deposits that landed.">
+          <select className="mp-input w-56" value={cfg.incomeBasis} onChange={(e) => set("incomeBasis", e.target.value as PaceConfig["incomeBasis"])}>
+            <option value="planned">Planned income</option>
+            <option value="actual">Actual deposits</option>
+          </select>
+        </Field>
         <Field label="Baseline window (days)" hint="Income, fixed costs and essentials are averaged over this many trailing days.">
           <input type="number" min={28} max={365} className="mp-input w-28" value={cfg.baselineDays} onChange={num("baselineDays")} />
         </Field>

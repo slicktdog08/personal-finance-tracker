@@ -402,7 +402,7 @@ export function registerReadTools(server: McpServer) {
     {
       title: "Spending pace (discretionary spend vs. break-even)",
       description:
-        "The Spending Pace monitor as of today: `status` (green | watch | warning | alert, or `stale` when bank sync is behind), the 7/14/28-day average discretionary spend per day, today's `target` and `breakEven` per day (recomputed daily from the trailing-90-day income, fixed costs and essentials), today's remaining allowance, the projected month-end net, cost of carrying debt, and the leading indicators (charge frequency vs norm, merchant streaks, big nights, card behavior). Status changes slowly by design: Warning needs the 14-day average over break-even for 7 straight days; stepping down needs 7 days below. Indicators are context only.",
+        "The Spending Pace monitor as of today: `status` (green | watch | warning | alert, or `stale` when bank sync is behind), the 7/14/28-day average discretionary spend per day, today's `target` and `breakEven` per day (recomputed daily from income, fixed costs and essentials; income is the month's planned income — budget, else pay schedule — unless `incomeSource` says actual trailing deposits), today's remaining allowance, the projected month-end net, cost of carrying debt, and the leading indicators (charge frequency vs norm, merchant streaks, big nights, card behavior). Status changes slowly by design: Warning needs the 14-day average over break-even for 7 straight days; stepping down needs 7 days below. Indicators are context only.",
       inputSchema: z.object({}),
       annotations: READ_ONLY,
     },
@@ -418,7 +418,9 @@ export function registerReadTools(server: McpServer) {
         target: money(d.target),
         breakEven: money(d.breakEven),
         remainingToday: money(v.remainingToday),
-        monthly: { income: money(d.income), fixed: money(d.fixed), essentials: money(d.essentials), savings: money(d.savings) },
+        incomeSource: d.incomeSource,
+        breakEvenOnActualIncome: money(d.breakEvenActual),
+        monthly: { income: money(d.income), plannedIncome: d.plannedIncome != null ? money(d.plannedIncome) : null, actualIncome: money(d.actualIncome), fixed: money(d.fixed), essentials: money(d.essentials), savings: money(d.savings) },
         projectedMonthEndNet: money(v.indicators.monthEnd.projectedNet),
         carryingCost14d: money(v.indicators.carryingCost),
         indicators: {
