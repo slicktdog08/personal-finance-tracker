@@ -18,6 +18,7 @@ export function AmountSlider({
   ariaLabel,
   onChange,
   onCommit,
+  onBelowMin,
 }: {
   value: number;
   max: number;
@@ -28,12 +29,18 @@ export function AmountSlider({
   ariaLabel: string;
   onChange: (v: number) => void;
   onCommit?: (v: number) => void;
+  /** A typed amount under `min` was committed (and floored to `min`): say why it didn't stick. */
+  onBelowMin?: (attempted: number) => void;
 }) {
   const [text, setText] = useState<string | null>(null);
   const hi = Math.max(max, value, min + step);
-  const parse = (s: string) => {
+  const raw = (s: string) => {
     const n = Number(s.replace(/[$,\s]/g, ""));
-    return s.trim() === "" || Number.isNaN(n) ? null : Math.max(min, Math.round(n));
+    return s.trim() === "" || Number.isNaN(n) ? null : Math.round(n);
+  };
+  const parse = (s: string) => {
+    const n = raw(s);
+    return n == null ? null : Math.max(min, n);
   };
   const commit = (v: number) => onCommit?.(v);
   return (
@@ -71,9 +78,11 @@ export function AmountSlider({
             if (n != null) onChange(n);
           }}
           onBlur={() => {
-            const n = text != null ? parse(text) : null;
+            const typed = text != null ? raw(text) : null;
             setText(null);
-            if (n != null) commit(n);
+            if (typed == null) return;
+            if (typed < min) onBelowMin?.(typed);
+            commit(Math.max(min, typed));
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") (e.target as HTMLInputElement).blur();

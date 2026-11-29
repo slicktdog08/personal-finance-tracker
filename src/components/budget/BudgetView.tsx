@@ -28,6 +28,7 @@ import { PayoffCallout } from "@/components/budget/PayoffCallout";
 import { MonthOutcome } from "@/components/budget/MonthOutcome";
 import { outcomeFromView } from "@/server/lib/budget-outcome";
 import { PLAN_COLORS as COLORS } from "@/components/budget/colors";
+import { debtMinimumHref } from "@/components/debts/links";
 
 type Run = (fn: () => Promise<{ ok: boolean; error?: string } | void>) => void;
 type Mode = DebtStrategy | "manual";
@@ -205,8 +206,26 @@ export function BudgetView({
           }
         : { message: `${open.map((l) => l.label).join(" ↔ ")}`, detail: note ?? `What you add to one comes out of the other${open.length > 2 ? "s, in proportion" : ""}.` };
 
-  const controlFor = (l: BudgetLineRow, min: number, max: number, color: string) => (
-    <AmountControl value={l.planned} min={min} max={max} step={25} sliderStep={5} color={color} ariaLabel={`Planned for ${l.label}`} onCommit={(v) => setPlanned(l, v)} />
+  const controlFor = (l: BudgetLineRow, min: number, max: number, color: string, belowMin?: (attempted: number) => React.ReactNode) => (
+    <AmountControl value={l.planned} min={min} max={max} step={25} sliderStep={5} color={color} ariaLabel={`Planned for ${l.label}`} onCommit={(v) => setPlanned(l, v)} belowMin={belowMin} />
+  );
+  // A debt line can't be planned under the account's minimum payment. Say so (instead of quietly
+  // snapping back) and point at where the minimum is kept, in case it's the minimum that's wrong.
+  const belowDebtMinimum = (l: BudgetLineRow, min: number, attempted: number) => (
+    <>
+      <Money value={attempted} kind="neutral" /> is under {l.label}&apos;s <Money value={min} kind="neutral" /> minimum payment, so the plan stays at{" "}
+      <Money value={min} kind="neutral" />.
+      {l.accountId != null && (
+        <>
+          {" "}
+          If the minimum has changed,{" "}
+          <Link href={debtMinimumHref(l.accountId)} className="font-medium underline underline-offset-2">
+            update it on Debts
+          </Link>
+          .
+        </>
+      )}
+    </>
   );
 
   return (
@@ -441,7 +460,7 @@ export function BudgetView({
               onRemove={frozen ? undefined : () => run(() => deleteBudgetLine(l.id))}
               control={
                 <div className="space-y-3">
-                  {controlFor(l, min, Math.max(500, Math.ceil(Math.max(l.planned * 1.5, l.balance ?? 0) / 50) * 50), COLORS.debt)}
+                  {controlFor(l, min, Math.max(500, Math.ceil(Math.max(l.planned * 1.5, l.balance ?? 0) / 50) * 50), COLORS.debt, min > 0 ? (attempted) => belowDebtMinimum(l, min, attempted) : undefined)}
                   {!l.isTarget && !parked && (
                     <Button
                       size="sm"

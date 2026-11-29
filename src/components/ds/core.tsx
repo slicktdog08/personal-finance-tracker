@@ -83,6 +83,8 @@ export interface CardProps {
   padded?: boolean;
   variant?: "default" | "sunken";
   onClick?: () => void;
+  /** DOM id, e.g. so a link can jump to this card with a #hash. */
+  id?: string;
   className?: string;
   style?: React.CSSProperties;
   bodyStyle?: React.CSSProperties;
@@ -90,10 +92,10 @@ export interface CardProps {
 }
 
 /** White surface, 1px border, 16px radius, hairline shadow. Never tinted by status. */
-export function Card({ title, meta, action, icon, padded = true, variant = "default", onClick, className, style, bodyStyle, children }: CardProps) {
+export function Card({ title, meta, action, icon, padded = true, variant = "default", onClick, id, className, style, bodyStyle, children }: CardProps) {
   const cls = cx("mp-card", !title && padded && "mp-card--pad", variant === "sunken" && "mp-card--sunken", onClick && "mp-card--interactive", className);
   return (
-    <section className={cls} style={style} onClick={onClick}>
+    <section id={id} className={cls} style={style} onClick={onClick}>
       {title && (
         <header className="mp-card__head">
           <div className="mp-card__title">

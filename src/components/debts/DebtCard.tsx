@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { toNum } from "@/server/lib/money";
 import { formatDate, shortMonthLabel } from "@/server/lib/period";
 import { monthlyInterest, annualInterest, payoffProgress } from "@/server/lib/debt";
@@ -8,6 +8,7 @@ import { ACCOUNT_TYPES, CREDIT_ACCOUNT_TYPES, SNOWBALL_MIN_APR } from "@/constan
 import { addAccountBalance, deleteAccountBalance, updateAccount } from "@/server/actions/accounts";
 import { Badge, Button, Card, DataTable, Field, Icon, IconButton, Input, Money, ProgressBar, Select, StatTile, cx } from "@/components/ds";
 import { Sheet } from "@/components/ui/Sheet";
+import { debtMinimumHash } from "@/components/debts/links";
 
 export interface DebtLedgerRow {
   id: number;
@@ -69,8 +70,20 @@ export function DebtCard({
 }) {
   const [pending, start] = useTransition();
   const [recording, setRecording] = useState(false);
+  // Opened from a "change the minimum" link elsewhere (the budget's debt envelopes): open the
+  // record form with the current balance filled in, so only the min payment needs changing.
+  const [carryBalance, setCarryBalance] = useState(false);
   const [editing, setEditing] = useState(false);
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (window.location.hash !== `#${debtMinimumHash(debt.id)}`) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot: the URL hash is only readable in the browser
+    setCarryBalance(true);
+    setRecording(true);
+    // Drop the hash so a refresh or closing the sheet doesn't reopen it.
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, [debt.id]);
 
   const isCredit = CREDIT_ACCOUNT_TYPES.includes(debt.accountType);
   const curBalance = toNum(debt.balance);
@@ -98,7 +111,7 @@ export function DebtCard({
   const status = paidOff ? null : parked ? `stays on minimum (under ${SNOWBALL_MIN_APR}% APR)` : order.isTarget ? "getting the extra" : null;
 
   return (
-    <Card>
+    <Card id={debtMinimumHash(debt.id)} className="scroll-mt-24">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <span
@@ -124,7 +137,7 @@ export function DebtCard({
           </div>
         </div>
         <div className="flex items-center gap-1.5">
-          <Button size="sm" variant="secondary" icon="pencil-line" onClick={() => setRecording(true)}>
+          <Button size="sm" variant="secondary" icon="pencil-line" onClick={() => { setCarryBalance(false); setRecording(true); }}>
             Record balance
           </Button>
           <IconButton size="sm" icon="settings" label="Edit details" onClick={() => setEditing(true)} />
@@ -234,16 +247,29 @@ export function DebtCard({
         </div>
       )}
 
-      {recording && <RecordSheet debt={debt} ledger={ledger} isCredit={isCredit} onClose={() => setRecording(false)} />}
+      {recording && <RecordSheet debt={debt} ledger={ledger} isCredit={isCredit} carryBalance={carryBalance} onClose={() => setRecording(false)} />}
       {editing && <EditSheet debt={debt} onClose={() => setEditing(false)} />}
     </Card>
   );
 }
 
 /** Record a new balance snapshot. APR / min / limit pre-fill from the freshest known values. */
-function RecordSheet({ debt, ledger, isCredit, onClose }: { debt: DebtInfo; ledger: DebtLedgerRow[]; isCredit: boolean; onClose: () => void }) {
+function RecordSheet({
+  debt,
+  ledger,
+  isCredit,
+  carryBalance = false,
+  onClose,
+}: {
+  debt: DebtInfo;
+  ledger: DebtLedgerRow[];
+  isCredit: boolean;
+  /** Came to change the minimum: carry the current balance forward so only the min needs typing. */
+  carryBalance?: boolean;
+  onClose: () => void;
+}) {
   const [pending, start] = useTransition();
-  const [bal, setBal] = useState("");
+  const [bal, setBal] = useState(carryBalance ? debt.balance ?? "" : "");
   const [asOf, setAsOf] = useState(todayLocal);
   const [note, setNote] = useState("");
   const [apr, setApr] = useState(ledger.find((r) => r.apr != null)?.apr ?? "");

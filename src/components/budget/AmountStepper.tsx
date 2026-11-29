@@ -23,6 +23,7 @@ export function AmountStepper({
   onCommit,
   disabled = false,
   ariaLabel,
+  onBelowMin,
 }: {
   value: number;
   step?: number;
@@ -31,6 +32,8 @@ export function AmountStepper({
   onCommit: (v: number) => void;
   disabled?: boolean;
   ariaLabel: string;
+  /** A typed amount under `min` was committed (and floored to `min`): say why it didn't stick. */
+  onBelowMin?: (attempted: number) => void;
 }) {
   const [text, setText] = useState<string | null>(null);
   const [draft, setDraft] = useState<number | null>(null);
@@ -58,9 +61,9 @@ export function AmountStepper({
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => flush(n), COMMIT_DELAY);
   };
-  const parse = (s: string) => {
+  const raw = (s: string) => {
     const n = Number(s.replace(/[$,\s]/g, ""));
-    return s.trim() === "" || Number.isNaN(n) ? null : clamp(Math.round(n));
+    return s.trim() === "" || Number.isNaN(n) ? null : Math.round(n);
   };
   return (
     <div className="flex items-center justify-between gap-2 w-full" role="group" aria-label={ariaLabel}>
@@ -91,9 +94,11 @@ export function AmountStepper({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onBlur={() => {
-            const n = parse(text);
+            const typed = raw(text);
             setText(null);
-            if (n == null) return;
+            if (typed == null) return;
+            if (typed < min) onBelowMin?.(typed);
+            const n = clamp(typed);
             setDraft(n);
             flush(n);
           }}
