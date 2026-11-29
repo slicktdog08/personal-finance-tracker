@@ -9,6 +9,8 @@ import { addAccountBalance, deleteAccountBalance, updateAccount } from "@/server
 import { Badge, Button, Card, DataTable, Field, Icon, IconButton, Input, Money, ProgressBar, Select, StatTile, cx } from "@/components/ds";
 import { Sheet } from "@/components/ui/Sheet";
 import { debtMinimumHash } from "@/components/debts/links";
+import { StatementList } from "@/components/documents/StatementList";
+import type { AccountStatement } from "@/server/documents";
 
 export interface DebtLedgerRow {
   id: number;
@@ -60,6 +62,7 @@ export function DebtCard({
   txnCount,
   lastTxn,
   order = { rank: null, isTarget: false, paidOffOn: null },
+  statements = [],
 }: {
   debt: DebtInfo;
   ledger: DebtLedgerRow[];
@@ -67,6 +70,8 @@ export function DebtCard({
   txnCount: number;
   lastTxn: string | null;
   order?: DebtRank;
+  /** Stored statement PDFs for this card or loan (documents vault), newest first. */
+  statements?: AccountStatement[];
 }) {
   const [pending, start] = useTransition();
   const [recording, setRecording] = useState(false);
@@ -244,6 +249,11 @@ export function DebtCard({
               ),
             }}
           />
+          {statements.length > 0 && (
+            <div className="mt-3 px-1">
+              <StatementList statements={statements} />
+            </div>
+          )}
         </div>
       )}
 

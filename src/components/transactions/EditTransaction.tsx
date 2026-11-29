@@ -27,6 +27,8 @@ export interface EditableTxn {
   pending?: boolean;
   /** Where the row came from; bank-synced rows can't have their pending flag edited here. */
   source?: string | null;
+  /** The stored statement PDF this row was imported from, when there is one. */
+  statementDocumentId?: number | null;
 }
 
 // Per-row "Edit" action: fix a transaction's date, description, amount,
@@ -214,6 +216,17 @@ export function EditTransaction({
                   Pending — not posted by the bank yet
                 </span>
               </label>
+            )}
+            {txn.statementDocumentId && (
+              <a
+                href={`/api/documents/${txn.statementDocumentId}`}
+                target="_blank"
+                rel="noopener"
+                className="inline-flex items-center gap-1.5 self-start text-xs text-accent-text hover:underline"
+              >
+                <Icon name="file-text" size={13} />
+                View source statement
+              </a>
             )}
             <p className="text-[11px] text-fg-3">
               Changing the date moves the transaction to that month. Account balance

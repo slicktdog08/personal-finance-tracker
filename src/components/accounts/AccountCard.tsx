@@ -11,6 +11,8 @@ import { ACCOUNT_TYPES, BALANCE_SOURCES, CASH_ACCOUNT_TYPES, CREDIT_ACCOUNT_TYPE
 import { updateAccount, addAccountBalance, deleteAccountBalance } from "@/server/actions/accounts";
 import { Field, Glyph, Icon, IconButton, Input, Money, ProgressBar, Select, Button, cx } from "@/components/ds";
 import { accountGlyph, accountMaskLine } from "./account-glyph";
+import { StatementList } from "@/components/documents/StatementList";
+import type { AccountStatement } from "@/server/documents";
 
 export interface BalanceRow {
   id: number;
@@ -62,6 +64,7 @@ export function AccountCard({
   holdings = [],
   trades = [],
   formerNumbers = [],
+  statements = [],
 }: {
   account: AccountInfo;
   balances: BalanceRow[];
@@ -73,6 +76,8 @@ export function AccountCard({
   trades?: TradeRow[];
   /** Numbers of accounts merged into this one; statements carrying them still import here. */
   formerNumbers?: string[];
+  /** Stored statement PDFs for this account (documents vault), newest first. */
+  statements?: AccountStatement[];
   /** Present when a bank-sync account feeds this one (settings → Bank Sync). */
   sync?: { provider: string; enabled: boolean; lastSyncedAt: string | null; enrollmentStatus: string } | null;
 }) {
@@ -423,6 +428,8 @@ export function AccountCard({
               )}
             </div>
           )}
+
+          <StatementList statements={statements} />
 
           {!isCash && !isLiability && !isRetirement && (
             <p className="text-xs text-fg-3">

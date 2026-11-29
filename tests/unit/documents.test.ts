@@ -6,6 +6,7 @@ import path from "path";
 import { decryptDocument, encryptDocument, hasDocumentKey, sha256Hex } from "@/server/lib/documents/crypto";
 import { configuredBackend, documentStore } from "@/server/lib/documents/storage";
 import { contentDisposition, safeFilename, sniffMime } from "@/server/lib/documents/sniff";
+import { classifyDocument } from "@/server/lib/documents/classify";
 
 const KEY = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const OTHER = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
@@ -138,5 +139,31 @@ describe("upload sniffing", () => {
     const cd = contentDisposition("Résumé 2025.pdf", false);
     assert.match(cd, /^attachment; filename="R_sum_ 2025.pdf"; filename\*=UTF-8''R%C3%A9sum%C3%A9%202025\.pdf$/);
     assert.match(contentDisposition("x.pdf", true), /^inline;/);
+  });
+});
+
+describe("document classification", () => {
+  test("tax forms by filename, with the year", () => {
+    assert.deepEqual(classifyDocument("1099-INT_2025.pdf"), { kind: "tax", taxYear: 2025, title: "Form 1099-INT 2025" });
+    assert.deepEqual(classifyDocument("w2 ACME CORP 2024.pdf"), { kind: "tax", taxYear: 2024, title: "Form W-2 2024" });
+    assert.deepEqual(classifyDocument("Form 1098-E.pdf"), { kind: "tax", taxYear: null, title: "Form 1098-E" });
+  });
+
+  test("tax forms from the page text; a tagged tax year beats other years on the page", () => {
+    const c = classifyDocument("scan001.pdf", "Rev. January 2024 Form 1099-DIV Tax Year 2025 Dividends and Distributions");
+    assert.deepEqual(c, { kind: "tax", taxYear: 2025, title: "Form 1099-DIV 2025" });
+  });
+
+  test("other kinds by keyword; otherwise other", () => {
+    assert.equal(classifyDocument("Auto Insurance Declarations.pdf").kind, "insurance");
+    assert.equal(classifyDocument("mortgage closing disclosure.pdf").kind, "loan");
+    assert.equal(classifyDocument("receipt-laptop.jpg").kind, "receipt");
+    assert.equal(classifyDocument("Card A statement May.pdf").kind, "statement");
+    assert.deepEqual(classifyDocument("IMG_0042.HEIC"), { kind: "other", taxYear: null, title: null });
+  });
+
+  test("future years are not taken as the tax year", () => {
+    assert.equal(classifyDocument("1099-B.pdf", "Tax Year 2099").taxYear, 2099); // explicitly tagged wins
+    assert.equal(classifyDocument("1099-B.pdf", "printed 2999 copies, 2023").taxYear, 2023);
   });
 });

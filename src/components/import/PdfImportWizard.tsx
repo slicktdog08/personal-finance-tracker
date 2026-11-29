@@ -30,6 +30,7 @@ import { Badge, Button, Card, Checkbox, EmptyState, Input, Money, Notice, Select
 import { ImportSteps } from "@/components/import/ImportSteps";
 import { reviewMeta } from "@/components/import/ImportWizard";
 import Link from "next/link";
+import { batchFiles, toPayload } from "@/lib/file-upload";
 
 interface Account {
   id: number;
@@ -37,41 +38,8 @@ interface Account {
   label: string | null;
 }
 
-// Chunked base64 so large PDFs don't overflow String.fromCharCode's argument limit.
-function toBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(bin);
-}
-
-// The parse action takes one request per batch. Base64 adds a third, and the request passes
-// through proxy.ts, whose body buffer defaults to 10MB (raised in next.config.ts) — so ~6MB of
-// PDFs per request stays clear of it either way. A single bigger file goes alone.
-const BATCH_BYTES = 6 * 1024 * 1024;
-const BATCH_FILES = 8;
 // Reviewed statements go back to the server in chunks of about this much JSON.
 const COMMIT_CHUNK_CHARS = 6 * 1024 * 1024;
-function batchFiles(files: File[]): File[][] {
-  const out: File[][] = [];
-  let cur: File[] = [];
-  let bytes = 0;
-  for (const f of files) {
-    if (cur.length && (bytes + f.size > BATCH_BYTES || cur.length >= BATCH_FILES)) {
-      out.push(cur);
-      cur = [];
-      bytes = 0;
-    }
-    cur.push(f);
-    bytes += f.size;
-  }
-  if (cur.length) out.push(cur);
-  return out;
-}
-
 // Oldest statement first, the accounts of one file kept together in statement order.
 function byPeriod(a: ParsedStatement, b: ParsedStatement): number {
   return (a.periodStart ?? "9999").localeCompare(b.periodStart ?? "9999") || a.filename.localeCompare(b.filename);
@@ -187,9 +155,6 @@ function failedFile(name: string, err: unknown): ParsedStatement {
   };
 }
 
-async function toPayload(files: File[]) {
-  return Promise.all(files.map(async (f) => ({ name: f.name, dataB64: toBase64(await f.arrayBuffer()) })));
-}
 
 function stmtTitle(s: ParsedStatement): string {
   if (!s.detected) return s.filename;

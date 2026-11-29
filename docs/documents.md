@@ -1,9 +1,9 @@
 # Documents
 
 The app can keep the original files behind your numbers. Every statement PDF you import on
-`/import` is stored and linked to the accounts and transactions it produced. A documents page
-for browsing and uploading things like 1099s or loan papers by hand is on the way
-([design](../planning/features/documents.md)).
+`/import` is stored and linked to the accounts and transactions it produced, and the
+**Documents** page holds everything else you need on hand: 1099s, W-2s, loan papers, insurance
+policies, receipts ([design](../planning/features/documents.md)).
 
 It is **off until you set `DOCUMENT_ENCRYPTION_KEY`**. Imports work the same either way.
 
@@ -67,6 +67,23 @@ AWS_SECRET_ACCESS_KEY=...
 ```
 
 For S3-compatible stores (Cloudflare R2, MinIO, Backblaze B2), also set `DOCUMENT_S3_ENDPOINT`.
+
+## The Documents page
+
+- **Upload many files at once.** Drop a folder's worth or pick several; they go up in batches and
+  each one reports its own result, so one bad file never stops the rest.
+- **A first guess for each file.** A statement one of the import parsers recognises gets its
+  institution, period and account (when that account already exists); tax forms (1099, W-2,
+  1098, 1095, 5498, 1040) get their type and tax year from the name or the page; other files are
+  sorted by keywords (insurance, loan, receipt) or left as *Other*.
+- **Review right after uploading.** The new files are listed with their type, account and year
+  editable in place; select several to set those on all of them at once.
+- **Browse** by year, type, account or a search over titles, filenames and institutions. A row
+  opens a preview (PDFs and images) with its details, download and delete.
+- Statements also show up on their account (Accounts and Debts pages), and a transaction imported
+  from a stored statement has **View source statement** in its edit sheet.
+
+Deleting a document removes the file for good; the transactions it produced stay.
 
 ## What gets stored
 

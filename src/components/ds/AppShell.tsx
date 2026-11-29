@@ -22,6 +22,7 @@ const SECTIONS = {
   bills: { title: "Bills", match: ["/months"] },
   activity: { title: "Activity", match: ["/transactions", "/transfers", "/cash"] },
   accounts: { title: "Accounts", match: ["/accounts"] },
+  documents: { title: "Documents", match: ["/documents"] },
   plan: { title: "Plan", match: ["/budget", "/debts", "/goals", "/trends"] },
   advisor: { title: "Advisor", match: ["/insights", "/advisor"] },
   import: { title: "Import", match: ["/import"] },
@@ -42,6 +43,7 @@ const NAV_GROUPS: { label: string; items: NavItemDef[] }[] = [
     items: [
       { id: "activity", label: "Activity", icon: "arrow-left-right", href: "/transactions", match: [...SECTIONS.activity.match], tone: "new" },
       { id: "accounts", label: "Accounts", icon: "landmark", href: "/accounts", match: ["/accounts"] },
+      { id: "documents", label: "Documents", icon: "folder-open", href: "/documents", match: ["/documents"] },
     ],
   },
   {
@@ -65,8 +67,8 @@ const NAV_FOOT: NavItemDef[] = [
   { id: "import", label: "Import", icon: "upload", href: "/import", match: ["/import"] },
   { id: "settings", label: "Settings", icon: "settings", href: "/settings", match: ["/settings"] },
 ];
-// The More sheet: Accounts, the advisor pages, then the footer pages.
-const MORE_ITEMS: NavItemDef[] = [NAV_GROUPS[1].items[1], ...NAV_GROUPS[3].items, ...NAV_FOOT];
+// The More sheet: Accounts, Documents, the advisor pages, then the footer pages.
+const MORE_ITEMS: NavItemDef[] = [NAV_GROUPS[1].items[1], NAV_GROUPS[1].items[2], ...NAV_GROUPS[3].items, ...NAV_FOOT];
 
 // Activity merges four views of the same ledger; Plan's three pages share one mobile tab.
 const ACTIVITY_TABS = [
@@ -372,7 +374,7 @@ const TabBar = memo(function TabBar({
     { id: "bills", label: pastDue ? `Bills, ${pastDue} past due` : "Bills", icon: "calendar-check", href: billsHref, on: section === "bills", dot: pastDue ? "alert" : undefined },
     { id: "activity", label: newTransactions ? `Activity, ${newTransactions} new` : "Activity", icon: "arrow-left-right", href: "/transactions", on: section === "activity", dot: newTransactions ? "new" : undefined },
     { id: "plan", label: "Plan", icon: "chart-pie", href: "/budget", on: section === "plan" },
-    { id: "more", label: "More", icon: "ellipsis", on: section === "accounts" || section === "advisor" || section === "import" || section === "settings" },
+    { id: "more", label: "More", icon: "ellipsis", on: section === "accounts" || section === "documents" || section === "advisor" || section === "import" || section === "settings" },
   ];
   return (
     <nav className="mp-tabbar" aria-label="Primary">
