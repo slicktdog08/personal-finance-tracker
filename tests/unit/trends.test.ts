@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { autoBucket, bucketEnds, bucketFlows, bucketKey, bucketLedger, bucketName, cumulativeNet, flowTotals, monthlyLedger, seriesStats, windowStartLabel, type TrendMonth } from "@/server/lib/trends";
+import { autoBucket, bucketEnds, bucketFlows, dailyBalances, daysBetween, shortDayLabel, bucketKey, bucketLedger, bucketName, cumulativeNet, flowTotals, monthlyLedger, seriesStats, windowStartLabel, type TrendMonth } from "@/server/lib/trends";
 
 describe("windowStartLabel", () => {
   test("counts the current month as one of the n", () => {
