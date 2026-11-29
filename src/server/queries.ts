@@ -34,6 +34,7 @@ import {
 } from "@/server/db/schema";
 import { alias } from "drizzle-orm/mysql-core";
 import type { PayFrequency } from "@/constants/enums";
+import { dailyBalances, daysBetween, type DatedSnapshot } from "@/server/lib/trends";
 import { round2, paydaysInMonth, type DebtInput } from "@/server/lib/budget";
 import { planMonth, projectCash, type CashProjection, type MonthSegment, type ProjectionPending } from "@/server/lib/cash-projection";
 import { isPayrollDescription, type ObservedDeposit } from "@/server/lib/payday-reconcile";
@@ -872,6 +873,47 @@ export async function getAccountBalanceTrends(labels: string[]): Promise<Account
     });
     return [{ id: a.id, label: a.label ?? `…${a.accountNumber}`, institution: a.institution, accountType: type, active: !!a.active, values }];
   });
+}
+
+// Day-by-day totals (cash, cards, loans, investments, assets) from `start` to `end` — every
+// balance snapshot counts, not just each month's last, so a synced account shows how it moved
+// within the month. Older history is mostly one snapshot a month, so the Trends page only asks for
+// this over short, recent windows.
+export async function getDailyBalanceTrends(start: string, end: string) {
+  await requireSession();
+  const [acctRows, balRows, assetRows] = await Promise.all([
+    db.select({ id: accounts.id, accountType: accounts.accountType }).from(accounts),
+    db
+      .select({ accountId: accountBalances.accountId, balance: accountBalances.balance, asOf: accountBalances.asOf })
+      .from(accountBalances)
+      .where(lte(accountBalances.asOf, end))
+      .orderBy(asc(accountBalances.asOf), asc(accountBalances.id)),
+    db
+      .select({ assetId: assetValues.assetId, value: assetValues.value, asOf: assetValues.asOf })
+      .from(assetValues)
+      .where(lte(assetValues.asOf, end))
+      .orderBy(asc(assetValues.asOf), asc(assetValues.id)),
+  ]);
+  const group = <K,>(rows: { key: K; asOf: string; v: string | null }[]) => {
+    const m = new Map<K, DatedSnapshot[]>();
+    for (const r of rows) {
+      const n = toNum(r.v);
+      if (n == null) continue;
+      const arr = m.get(r.key);
+      if (arr) arr.push({ asOf: r.asOf, balance: n });
+      else m.set(r.key, [{ asOf: r.asOf, balance: n }]);
+    }
+    return m;
+  };
+  const byAccount = group(balRows.map((b) => ({ key: b.accountId, asOf: b.asOf, v: b.balance })));
+  const byAsset = group(assetRows.map((a) => ({ key: a.assetId, asOf: a.asOf, v: a.value })));
+  const typeOf = new Map(acctRows.map((a) => [a.id, a.accountType ?? ""]));
+  return dailyBalances(
+    daysBetween(start, end),
+    [...byAccount].map(([id, snaps]) => ({ type: typeOf.get(id) ?? "", snaps })),
+    [...byAsset.values()],
+    { cash: CASH_ACCOUNT_TYPES, retirement: RETIREMENT_ACCOUNT_TYPES },
+  );
 }
 
 // Every asset with its value history (newest first) and latest value. Values are what it's
