@@ -2,6 +2,7 @@ import Link from "next/link";
 import { SetupNotice } from "@/components/SetupNotice";
 import { DebtCard, type DebtRank } from "@/components/debts/DebtCard";
 import { AddDebt } from "@/components/debts/AddDebt";
+import { ArchivedSection } from "@/components/accounts/ArchiveAccount";
 import { DebtStrategySwitch } from "@/components/debts/DebtStrategySwitch";
 import {
   getLiabilityAccounts,
@@ -107,9 +108,14 @@ export default async function DebtsPage({ searchParams }: { searchParams: Promis
     }
   }
 
+  // Archived debts (active = false — paid off or closed) stay in the roll-ups above, so a paid-off
+  // loan still counts toward "Paid off so far", but leave the payoff order and the card list.
+  const open = debts.filter((d) => d.active);
+  const archived = debts.filter((d) => !d.active);
+
   // Payoff order + projection. The monthly payment is what this month's budget commits to the
   // high-interest debts, else their minimums — so the dates here match the Budget page's.
-  const inputs: DebtInput[] = debts
+  const inputs: DebtInput[] = open
     .filter((d) => toNum(d.balance) != null)
     .map((d) => ({ accountId: d.id, label: d.label ?? `••${d.accountNumber}`, balance: toNum(d.balance)!, apr: toNum(d.apr), minPayment: toNum(d.minPayment) }));
   const budgetDebtPay = budget
@@ -140,7 +146,7 @@ export default async function DebtsPage({ searchParams }: { searchParams: Promis
     };
   };
   const position = new Map(ordered.map((d, i) => [d.accountId, i]));
-  const sorted = [...debts].sort((a, b) => (position.get(a.id) ?? Infinity) - (position.get(b.id) ?? Infinity));
+  const sorted = [...open].sort((a, b) => (position.get(a.id) ?? Infinity) - (position.get(b.id) ?? Infinity));
 
   return (
     <div className="space-y-6">
@@ -241,6 +247,19 @@ export default async function DebtsPage({ searchParams }: { searchParams: Promis
             order={rankOf(d.id)}
           />
         ))}
+        <ArchivedSection count={archived.length}>
+          {archived.map((d) => (
+            <DebtCard
+              key={d.id}
+              archived
+              debt={d}
+              ledger={byAccount.get(d.id) ?? []}
+              payments={payments.get(d.id) ?? null}
+              txnCount={usageMap.get(d.id) ?? 0}
+              lastTxn={lastTxn.get(d.id) ?? null}
+            />
+          ))}
+        </ArchivedSection>
         {debts.length === 0 && (
           <EmptyState
             icon="credit-card"

@@ -1,4 +1,6 @@
 import {
+  Archive,
+  ArchiveRestore,
   ArrowDownRight,
   ArrowLeftRight,
   ArrowUpRight,
@@ -128,6 +130,8 @@ import {
 // A curated registry rather than a dynamic lookup so only the icons we use are bundled;
 // add an entry here to use a new name.
 const ICONS = {
+  archive: Archive,
+  "archive-restore": ArchiveRestore,
   "arrow-down-right": ArrowDownRight,
   "arrow-left-right": ArrowLeftRight,
   "arrow-up-right": ArrowUpRight,
