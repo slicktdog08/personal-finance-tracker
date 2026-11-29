@@ -47,7 +47,8 @@ COPY --from=builder /app/tests/db ./tests/db
 COPY --from=builder /app/tests/stubs ./tests/stubs
 COPY --from=builder /app/tests/stubs.cjs ./tests/stubs.cjs
 
-RUN mkdir -p .next/cache/images && chown -R nodeuser:nodegroup .next && chmod +x scripts/docker-entrypoint.sh
+# data/documents: the documents vault when DOCUMENT_STORAGE=local (mount a volume there).
+RUN mkdir -p .next/cache/images data/documents && chown -R nodeuser:nodegroup .next data && chmod 700 data/documents && chmod +x scripts/docker-entrypoint.sh
 
 USER nodeuser
 EXPOSE 3000

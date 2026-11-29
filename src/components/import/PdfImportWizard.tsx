@@ -183,6 +183,7 @@ function failedFile(name: string, err: unknown): ParsedStatement {
     reconciled: null,
     notes: [`Could not upload this file: ${err instanceof Error ? err.message : String(err)}`],
     sampleLines: [],
+    documentId: null,
   };
 }
 
@@ -452,6 +453,9 @@ export function PdfImportWizard({
         trades: s.trades,
         positions: s.positions ?? undefined,
         positionsAsOf: s.positions ? s.periodEnd : null,
+        periodStart: s.periodStart,
+        periodEnd: s.periodEnd,
+        documentId: s.documentId,
       };
     });
     start(async () => {
@@ -486,6 +490,7 @@ export function PdfImportWizard({
                 billsLinked: res.billsLinked + r.billsLinked,
                 tradesRecorded: res.tradesRecorded + r.tradesRecorded,
                 positionsRecorded: res.positionsRecorded + r.positionsRecorded,
+                documentsStored: res.documentsStored + r.documentsStored,
               }
             : r;
         }
@@ -806,7 +811,8 @@ export function PdfImportWizard({
                 {result.merged ? ` · merged ${result.merged} into pending transaction${result.merged === 1 ? "" : "s"}` : ""}
                 {result.billsLinked ? ` · linked ${result.billsLinked} to bills by rule` : ""}
                 {result.tradesRecorded ? ` · ${result.tradesRecorded} trade${result.tradesRecorded === 1 ? "" : "s"} recorded` : ""}
-                {result.positionsRecorded ? ` · ${result.positionsRecorded} holding${result.positionsRecorded === 1 ? "" : "s"} recorded` : ""}.
+                {result.positionsRecorded ? ` · ${result.positionsRecorded} holding${result.positionsRecorded === 1 ? "" : "s"} recorded` : ""}
+                {result.documentsStored ? ` · ${result.documentsStored} PDF${result.documentsStored === 1 ? "" : "s"} kept in Documents` : ""}.
               </>
             }
             action={

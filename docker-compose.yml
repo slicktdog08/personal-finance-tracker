@@ -11,3 +11,9 @@ services:
       - .env.production
     ports:
       - "127.0.0.1:${PORT}:${PORT}"
+    volumes:
+      # The documents vault when DOCUMENT_STORAGE=local (unused with s3). Encrypted blobs.
+      - documents:/app/data/documents
+
+volumes:
+  documents:

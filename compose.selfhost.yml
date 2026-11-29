@@ -12,6 +12,7 @@
 #   APP_PORT                        host port (default 3000)
 #   APP_URL                         your https:// origin once it is behind a reverse proxy
 #   SYNC_TOKEN_ENCRYPTION_KEY       `openssl rand -hex 32`, only needed for bank sync
+#   DOCUMENT_ENCRYPTION_KEY         `openssl rand -hex 32`, turns on the documents vault (back it up!)
 #   PFT_IMAGE                       use a different image name or tag
 services:
   db:
@@ -49,12 +50,18 @@ services:
       # a reverse proxy; session cookies then become Secure automatically.
       APP_URL: ${APP_URL:-http://localhost:3000}
       SYNC_TOKEN_ENCRYPTION_KEY: ${SYNC_TOKEN_ENCRYPTION_KEY:-}
+      # Documents vault (statement PDFs, tax forms). Off until the key is set; files are
+      # encrypted with it and kept in the pft-docs volume. Lose the key, lose the files.
+      DOCUMENT_ENCRYPTION_KEY: ${DOCUMENT_ENCRYPTION_KEY:-}
       # DEMO_MODE=1 fills the app with sample data and signs visitors in automatically.
       # It WIPES the database on every start — never set it on an install you care about.
       DEMO_MODE: ${DEMO_MODE:-0}
     ports:
       # Loopback only by default. Use "3000:3000" to reach it from other devices on your network.
       - "127.0.0.1:${APP_PORT:-3000}:3000"
+    volumes:
+      - pft-docs:/app/data/documents
 
 volumes:
   pft-db:
+  pft-docs:
