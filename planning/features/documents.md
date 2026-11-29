@@ -1,6 +1,6 @@
 # Documents vault
 
-Status: **phases 1–2 built** (storage + encryption + store-on-import; `/documents` with multi-file upload). Phase 3 (backfill) next.
+Status: **built** in three phases: storage + encryption + store-on-import; `/documents` with multi-file upload; backfill of already-imported statements.
 
 Decisions (2026-11-29): the owner's install uses S3; `DOCUMENT_ENCRYPTION_KEY` is a required env
 var (document storage is off until it's set, never auto-generated); backfill asks per file about
@@ -93,11 +93,14 @@ a failure on one file never blocks the others.
 
 1. Parse it with the same registry (no commit).
 2. Hash its rows with `hashRows` and look up `transactions.dedup_hash` → the `import_batch_id`s
-   those rows landed in. That's an exact match even when filenames repeat across years; filename
-   + account + period is the fallback for statements with no transactions (balance-only).
-3. Show a review list: **Matched** (n batches, store and link) · **Already stored** (same sha256)
-   · **Not imported yet** (offer: store only, or send to `/import`) · **Unrecognized** (store as
-   a plain document).
+   those rows landed in. That's an exact match even when filenames repeat across years. Fallbacks:
+   an import batch of the same filename inside the period whose rows (date, amount, direction)
+   are this statement's (a tie between batches is not guessed); a statement balance snapshot at
+   the closing date (balance-only statements); the account already has the period from another
+   source ("covered"). Logic: `src/server/lib/documents/backfill.ts`.
+3. Show a review list: **Imported / Partly imported** (attach) · **Account has this period**
+   (store with the account) · **Already in Documents** · **Never imported** and **Unrecognized**
+   wait for the user (store only, send to `/import` via `src/lib/import-handoff.ts`, or skip).
 4. Store + link on confirm. Nothing touches `transactions` or balances.
 
 ## UI
