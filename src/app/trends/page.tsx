@@ -6,12 +6,12 @@ import { DeltaBars } from "@/components/charts/DeltaBars";
 import { Sparkline } from "@/components/charts/Sparkline";
 import { MetricExplorer, type MetricSeries } from "@/components/trends/MetricExplorer";
 import { Card, EmptyState, Glyph, Money, PageHeader, StatTile } from "@/components/ds";
-import { getAccountBalanceTrends, getBalanceTrends, getCashflowByPeriod, getCategoryRows, getCategorySpendByPeriods, netWorthOf } from "@/server/queries";
+import { getAccountBalanceTrends, getBalanceTrends, getCashflowByPeriod, getCategoryRows, getCategorySpendByPeriods, getDailyBalanceTrends, netWorthOf } from "@/server/queries";
 import { formatMoney, toNum } from "@/server/lib/money";
 import { currentPeriodLabel, shortMonthLabel } from "@/server/lib/period";
 import { todayIso } from "@/server/lib/pay-schedule";
 import { ensureDataPeriods } from "@/server/periods";
-import { autoBucket, BUCKETS, bucketEnds, bucketFlows, bucketKey, bucketLedger, bucketName, cumulativeNet, flowTotals, monthlyLedger, seriesStats, windowStartLabel, type Bucket, type FlowMonth, type TrendMonth } from "@/server/lib/trends";
+import { autoBucket, BUCKETS, shortDayLabel, bucketEnds, bucketFlows, bucketKey, bucketLedger, bucketName, cumulativeNet, flowTotals, monthlyLedger, seriesStats, windowStartLabel, type Bucket, type FlowMonth, type TrendMonth } from "@/server/lib/trends";
 import { CASH_ACCOUNT_TYPES, RETIREMENT_ACCOUNT_TYPES } from "@/constants/enums";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +28,10 @@ const RANGES = [
   { value: "max", label: "Max", months: null, long: "all time" },
 ] as const;
 type Range = (typeof RANGES)[number]["value"];
-const DEFAULT_RANGE: Range = "max";
+const DEFAULT_RANGE: Range = "6m";
+// Windows this short also chart balances day by day. Older history is mostly one snapshot a
+// month, so a daily line over years would just be a staircase.
+const DAILY_MAX_MONTHS = 6;
 
 const RETIREMENT_COLOR = "#8b5cf6";
 const ASSETS_COLOR = "#d97706";
@@ -103,7 +106,7 @@ export default async function TrendsPage({ searchParams }: { searchParams: Promi
             ) : (
               <>
                 Trends need balances recorded in at least two months of the window.{" "}
-                <Link href="/trends" className="text-accent-text hover:underline">
+                <Link href="/trends?range=max" className="text-accent-text hover:underline">
                   Show everything
                 </Link>
                 .
@@ -137,7 +140,12 @@ export default async function TrendsPage({ searchParams }: { searchParams: Promi
 
   // ---- Per-account history and per-category spend, over the same window ----
   const flowLabels = flows.map((f) => f.label);
-  const [accountTrends, spendBy] = await Promise.all([getAccountBalanceTrends(months.map((t) => t.label)), getCategorySpendByPeriods(flowLabels)]);
+  const showDaily = rangeDef.months != null && rangeDef.months <= DAILY_MAX_MONTHS;
+  const [accountTrends, spendBy, dailyRows] = await Promise.all([
+    getAccountBalanceTrends(months.map((t) => t.label)),
+    getCategorySpendByPeriods(flowLabels),
+    showDaily ? getDailyBalanceTrends(`${months[0].label}-01`, todayIso()) : Promise.resolve(null),
+  ]);
   const spendByMonth = flowLabels.map((l) => spendBy.get(l) ?? []);
 
   // Long windows roll the bar charts and the ledger up into quarters or years; lines stay monthly.
@@ -174,6 +182,23 @@ export default async function TrendsPage({ searchParams }: { searchParams: Promi
     ...(hasRetirement ? [{ key: "retirement", name: "Investments", noun: "investment", color: RETIREMENT_COLOR, goodWhen: "up" as const, values: months.map((t) => (t.retirement === 0 ? null : t.retirement)) }] : []),
     ...(hasAssets ? [{ key: "assets", name: "Assets", noun: "asset", color: ASSETS_COLOR, goodWhen: "up" as const, values: months.map((t) => (t.assets === 0 ? null : t.assets)) }] : []),
   ];
+
+  // The same series day by day, for short windows. Same comparable-net guard as the months.
+  const dailyValue: Record<string, (d: TrendMonth) => number | null> = {
+    net: comparableNet,
+    cash: (d) => d.cash,
+    debt: (d) => (d.credit == null && d.loans == null ? null : (d.credit ?? 0) + (d.loans ?? 0)),
+    cards: (d) => d.credit,
+    loans: (d) => d.loans,
+    retirement: (d) => (d.retirement === 0 ? null : d.retirement),
+    assets: (d) => (d.assets === 0 ? null : d.assets),
+  };
+  const daily = dailyRows
+    ? {
+        labels: dailyRows.map((d) => shortDayLabel(d.label)),
+        series: explorer.map((m) => ({ ...m, values: dailyRows.map((d) => dailyValue[m.key](d)) })),
+      }
+    : undefined;
 
   // ---- Month-over-month change in net worth ----
   const deltas = net.map((p, i) => {
@@ -364,8 +389,8 @@ export default async function TrendsPage({ searchParams }: { searchParams: Promi
       </Card>
 
       {/* ---- Any balance over time ---- */}
-      <Card title="Balances over time" meta="as of each month's end">
-        <MetricExplorer labels={labels} series={explorer} />
+      <Card title="Balances over time">
+        <MetricExplorer labels={labels} series={explorer} daily={daily} />
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-2">

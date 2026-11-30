@@ -4,6 +4,7 @@ import { SetupNotice } from "@/components/SetupNotice";
 import { AccountCard } from "@/components/accounts/AccountCard";
 import { AddAccount } from "@/components/accounts/AddAccount";
 import { AddAsset } from "@/components/accounts/AddAsset";
+import { ArchivedSection } from "@/components/accounts/ArchiveAccount";
 import { MergeAccounts } from "@/components/accounts/MergeAccounts";
 import { MoveBalances } from "@/components/accounts/MoveBalances";
 import { AssetCard } from "@/components/accounts/AssetCard";
@@ -79,6 +80,11 @@ export default async function AccountsPage() {
   };
 
   const isLiability = (t: string | null) => LIABILITY_ACCOUNT_TYPES.includes(t ?? "");
+  // Archived accounts (active = false) keep their history and still count toward the KPIs below —
+  // a closed account's last balance is part of the record — but they leave the section lists and
+  // sit in the collapsed Archived card at the bottom.
+  const archived = accounts.filter((a) => !a.active);
+  const listed = (list: typeof accounts) => list.filter((a) => a.active);
   const cashAccounts = accounts.filter((a) => CASH_ACCOUNT_TYPES.includes(a.accountType ?? ""));
   // Non-cash, non-liability accounts (Other / no type yet) still get a full card here.
   const isRetirement = (t: string | null) => RETIREMENT_ACCOUNT_TYPES.includes(t ?? "");
@@ -134,6 +140,7 @@ export default async function AccountsPage() {
   const card = (a: (typeof accounts)[number]) => (
     <AccountCard
       key={a.id}
+      archived={!a.active}
       account={{
         id: a.id,
         accountNumber: a.accountNumber,
@@ -171,7 +178,7 @@ export default async function AccountsPage() {
           <span className="mp-listrow__sub truncate">
             {accountMaskLine(a)}
             {s && s.enabled && s.enrollmentStatus === "active" && ` · synced ${relativeTime(s.lastSyncedAt)}`}
-            {!a.active && " · inactive"}
+            {!a.active && " · archived"}
             {aliases.get(a.id)?.length ? ` · formerly ${aliases.get(a.id)!.map((n) => `··${n.slice(-4)}`).join(", ")}` : ""}
           </span>
         </span>
@@ -263,9 +270,9 @@ export default async function AccountsPage() {
         </Card>
       </div>
 
-      <Card title="Cash" meta={count(cashAccounts.length)}>
-        {cashAccounts.map(card)}
-        {cashAccounts.length === 0 && (
+      <Card title="Cash" meta={count(listed(cashAccounts).length)}>
+        {listed(cashAccounts).map(card)}
+        {listed(cashAccounts).length === 0 && (
           <EmptyState
             compact
             icon="landmark"
@@ -275,9 +282,9 @@ export default async function AccountsPage() {
         )}
       </Card>
 
-      {retirementAccounts.length > 0 && (
-        <Card title="Investments" meta={`${count(retirementAccounts.length)} · ${wholeUsd.format(retirementTotal)}`}>
-          {retirementAccounts.map(card)}
+      {listed(retirementAccounts).length > 0 && (
+        <Card title="Investments" meta={`${count(listed(retirementAccounts).length)} · ${wholeUsd.format(retirementTotal)}`}>
+          {listed(retirementAccounts).map(card)}
         </Card>
       )}
 
@@ -306,23 +313,28 @@ export default async function AccountsPage() {
         )}
       </Card>
 
-      {otherAccounts.length > 0 && (
-        <Card title="Other accounts" meta={count(otherAccounts.length)}>
-          {otherAccounts.map(card)}
+      {listed(otherAccounts).length > 0 && (
+        <Card title="Other accounts" meta={count(listed(otherAccounts).length)}>
+          {listed(otherAccounts).map(card)}
         </Card>
       )}
 
-      {creditAccounts.length > 0 && (
-        <Card title="Credit cards" meta={count(creditAccounts.length)} action={onDebts}>
-          {creditAccounts.map(liabilityRow)}
+      {listed(creditAccounts).length > 0 && (
+        <Card title="Credit cards" meta={count(listed(creditAccounts).length)} action={onDebts}>
+          {listed(creditAccounts).map(liabilityRow)}
         </Card>
       )}
 
-      {loanAccounts.length > 0 && (
-        <Card title="Loans" meta={count(loanAccounts.length)} action={onDebts}>
-          {loanAccounts.map(liabilityRow)}
+      {listed(loanAccounts).length > 0 && (
+        <Card title="Loans" meta={count(listed(loanAccounts).length)} action={onDebts}>
+          {listed(loanAccounts).map(liabilityRow)}
         </Card>
       )}
+
+      {/* Cards and loans archive from Debts (their edit home); here they're read-only rows. */}
+      <ArchivedSection count={archived.length}>
+        <div>{archived.map((a) => (isLiability(a.accountType) ? liabilityRow(a) : card(a)))}</div>
+      </ArchivedSection>
     </div>
   );
 }

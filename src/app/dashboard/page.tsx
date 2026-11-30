@@ -231,6 +231,9 @@ export default async function DashboardPage({
   // Credit cards and loans are both liability accounts — split by type so each is counted once.
   const creditAccounts = liabilities.filter((a) => a.accountType === "Credit");
   const loanAccounts = liabilities.filter((a) => a.accountType === "Loan");
+  // Archived (inactive) cards and loans still count toward totals, but don't keep a widget alive
+  // or pad the "N loans" caption on their own.
+  const openLoanCount = loanAccounts.filter((a) => a.active).length;
 
   // ---- Cash on hand (as of end of selected month) ----
   // Every cash-type account, the wallet included — getCashOnHand already returns exactly those
@@ -886,7 +889,7 @@ export default async function DashboardPage({
       trendHi={trendHi}
     />,
   );
-  if (creditAccounts.length > 0)
+  if (creditAccounts.some((a) => a.active))
     add(
       "credit",
       "Credit cards owed",
@@ -925,7 +928,7 @@ export default async function DashboardPage({
         trendHi={trendHi}
       />,
     );
-  if (loanAccounts.length > 0)
+  if (openLoanCount > 0)
     add(
       "loans",
       "Loans outstanding",
@@ -937,7 +940,7 @@ export default async function DashboardPage({
         caption={
           hasRecordedDebt ? (
             <>
-              {loanAccounts.length} loan{loanAccounts.length === 1 ? "" : "s"}
+              {openLoanCount} loan{openLoanCount === 1 ? "" : "s"}
               {debtAsOf && <> · {dayLabel(debtAsOf)}</>}
             </>
           ) : (

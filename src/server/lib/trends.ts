@@ -19,6 +19,70 @@ export interface FlowMonth {
   out: number;
 }
 
+/** A dated balance snapshot: what an account held (or owed) as of a day. */
+export interface DatedSnapshot {
+  asOf: string; // "2026-03-14"
+  balance: number;
+}
+
+/** Every calendar day from `start` to `end` inclusive, as "YYYY-MM-DD". */
+export function daysBetween(start: string, end: string): string[] {
+  const out: string[] = [];
+  const d = new Date(`${start}T00:00:00Z`);
+  const stop = new Date(`${end}T00:00:00Z`);
+  while (d <= stop) {
+    out.push(d.toISOString().slice(0, 10));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+
+/** "2026-03-04" → "Mar 4". */
+export function shortDayLabel(day: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return day;
+  return `${DAY_MONTHS[Number(m[2]) - 1] ?? m[2]} ${Number(m[3])}`;
+}
+const DAY_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * Balances as of the end of each day — the same "latest snapshot on or before" rule the monthly
+ * trend uses, just at a daily grain, so a synced account shows how it moved through the month and
+ * a hand-entered one holds flat between entries. Snapshots must be ascending by asOf (ties: the
+ * last one wins). Loans are floored at zero like the monthly totals.
+ */
+export function dailyBalances(
+  days: string[],
+  accounts: { type: string; snaps: DatedSnapshot[] }[],
+  assets: DatedSnapshot[][],
+  kinds: { cash: readonly string[]; retirement: readonly string[] },
+): (TrendMonth & { label: string })[] {
+  const acctIdx = accounts.map(() => -1);
+  const assetIdx = assets.map(() => -1);
+  return days.map((day) => {
+    let cash: number | null = null;
+    let credit: number | null = null;
+    let loans: number | null = null;
+    let retirement = 0;
+    let assetTotal = 0;
+    accounts.forEach((a, k) => {
+      while (acctIdx[k] + 1 < a.snaps.length && a.snaps[acctIdx[k] + 1].asOf <= day) acctIdx[k]++;
+      if (acctIdx[k] < 0) return;
+      const bal = a.snaps[acctIdx[k]].balance;
+      if (kinds.cash.includes(a.type)) cash = (cash ?? 0) + bal;
+      else if (a.type === "Credit") credit = (credit ?? 0) + bal;
+      else if (a.type === "Loan") loans = (loans ?? 0) + Math.max(0, bal);
+      else if (kinds.retirement.includes(a.type)) retirement += bal;
+    });
+    assets.forEach((snaps, k) => {
+      while (assetIdx[k] + 1 < snaps.length && snaps[assetIdx[k] + 1].asOf <= day) assetIdx[k]++;
+      if (assetIdx[k] >= 0) assetTotal += snaps[assetIdx[k]].balance;
+    });
+    return { label: day, cash: r(cash), credit: r(credit), loans: r(loans), retirement: round2(retirement), assets: round2(assetTotal) };
+  });
+}
+const r = (v: number | null) => (v == null ? null : round2(v));
+
 /** "2026-11" with n = 3 → "2026-09": the first month of an n-month window ending at `current`. */
 export function windowStartLabel(current: string, months: number): string {
   const [y, m] = current.split("-").map(Number);

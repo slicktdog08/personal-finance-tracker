@@ -21,8 +21,23 @@ export interface MetricSeries {
  * and the numbers under it follow — where it started and ended in the range, its high and low,
  * its average month, and its biggest single-month moves.
  */
-export function MetricExplorer({ labels, series, initial }: { labels: string[]; series: MetricSeries[]; initial?: string }) {
-  const [key, setKey] = useState(initial ?? series[0]?.key);
+export function MetricExplorer({
+  labels: monthLabels,
+  series: monthSeries,
+  daily,
+  initial,
+}: {
+  labels: string[];
+  series: MetricSeries[];
+  /** Day-by-day values for short, recent windows; when given, the chart opens on them. */
+  daily?: { labels: string[]; series: MetricSeries[] };
+  initial?: string;
+}) {
+  const [key, setKey] = useState(initial ?? monthSeries[0]?.key);
+  const [grain, setGrain] = useState<"day" | "month">(daily ? "day" : "month");
+  const byDay = grain === "day" && daily != null;
+  const labels = byDay ? daily.labels : monthLabels;
+  const series = byDay ? daily.series : monthSeries;
   const s = series.find((x) => x.key === key) ?? series[0];
   if (!s) return null;
   const points = labels.map((label, i) => ({ label, value: s.values[i] }));
@@ -30,30 +45,45 @@ export function MetricExplorer({ labels, series, initial }: { labels: string[]; 
   const firstIdx = points.findIndex((p) => p.value != null);
   const shown = firstIdx < 0 ? [] : points.slice(firstIdx);
   const st = seriesStats(shown);
+  // Daily stats come back per step (a day); scale the "per month" figure to a 30.4-day month.
+  const perMonth = st ? (byDay ? Math.round((st.change / st.span) * 30.44 * 100) / 100 : st.perMonth) : 0;
+  const unit = byDay ? "day" : "month";
   const good = (v: number) => (Math.abs(v) < 0.5 ? "neutral" : (v > 0) === (s.goodWhen === "up") ? "income" : "over");
 
   return (
     <div className="space-y-4">
-      <div className="-mx-1 overflow-x-auto px-1">
-        <div className="mp-seg" role="group" aria-label="Balance to chart">
-          {series.map((x) => (
-            <button key={x.key} type="button" aria-pressed={x.key === s.key} onClick={() => setKey(x.key)}>
-              {x.name}
-            </button>
-          ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="-mx-1 min-w-0 overflow-x-auto px-1">
+          <div className="mp-seg" role="group" aria-label="Balance to chart">
+            {series.map((x) => (
+              <button key={x.key} type="button" aria-pressed={x.key === s.key} onClick={() => setKey(x.key)}>
+                {x.name}
+              </button>
+            ))}
+          </div>
         </div>
+        {daily && (
+          <div className="mp-seg" role="group" aria-label="Chart grain">
+            <button type="button" aria-pressed={byDay} onClick={() => setGrain("day")}>
+              Daily
+            </button>
+            <button type="button" aria-pressed={!byDay} onClick={() => setGrain("month")}>
+              Monthly
+            </button>
+          </div>
+        )}
       </div>
 
       {st ? (
         <>
-          <TrendLineChart points={shown} color={s.color} label={`${s.name} by month`} goodWhen={s.goodWhen} />
+          <TrendLineChart points={shown} color={s.color} label={`${s.name} by ${unit}`} goodWhen={s.goodWhen} />
           <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line pt-4 text-sm sm:grid-cols-3 lg:grid-cols-6">
             <Stat label={`Change since ${st.first.label}`}>
               <Money value={st.change} kind={good(st.change)} sign="always" />
               {st.changePct != null && <span className="ml-1 text-xs text-fg-3">{fmtPct(st.changePct)}</span>}
             </Stat>
             <Stat label="Per month">
-              <Money value={st.perMonth} kind={good(st.perMonth)} sign="always" />
+              <Money value={perMonth} kind={good(perMonth)} sign="always" />
             </Stat>
             <Stat label={`High · ${st.high.label}`}>
               <Money value={st.high.value} kind="neutral" />
@@ -61,10 +91,10 @@ export function MetricExplorer({ labels, series, initial }: { labels: string[]; 
             <Stat label={`Low · ${st.low.label}`}>
               <Money value={st.low.value} kind="neutral" />
             </Stat>
-            <Stat label="Monthly average">
+            <Stat label={byDay ? "Daily average" : "Monthly average"}>
               <Money value={st.avg} kind="neutral" />
             </Stat>
-            <Stat label="Biggest moves">
+            <Stat label={byDay ? "Biggest days" : "Biggest moves"}>
               {st.bestMove && st.worstMove ? (
                 <span className="flex flex-col text-xs leading-5">
                   <span>
@@ -81,8 +111,13 @@ export function MetricExplorer({ labels, series, initial }: { labels: string[]; 
           </dl>
         </>
       ) : (
-        <p className="py-10 text-center text-sm text-fg-3">Not enough {s.noun} history in this range — it needs two recorded months.</p>
+        <p className="py-10 text-center text-sm text-fg-3">Not enough {s.noun} history in this range — it needs two recorded {unit}s.</p>
       )}
+      <p className="text-xs text-fg-3">
+        {byDay
+          ? "As of each day's end — the latest balance recorded on or before it, so synced accounts show their swings and hand-entered ones hold flat between entries."
+          : "As of each month's end."}
+      </p>
     </div>
   );
 }

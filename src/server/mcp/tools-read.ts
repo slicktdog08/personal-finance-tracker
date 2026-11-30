@@ -787,7 +787,7 @@ export function registerReadTools(server: McpServer) {
     "list_accounts",
     {
       title: "List accounts",
-      description: "Every tracked account (cash and liability) with its id, masked number, label, institution and type. Use the ids/numbers with search and write tools.",
+      description: "Every tracked account (cash and liability) with its id, masked number, label, institution and type. `active: false` means archived (paid off or closed, kept for history). Use the ids/numbers with search and write tools.",
       inputSchema: z.object({}),
       annotations: READ_ONLY,
     },
