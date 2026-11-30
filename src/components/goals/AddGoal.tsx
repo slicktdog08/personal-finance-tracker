@@ -56,12 +56,14 @@ export function AddGoal({ accounts }: { accounts: AcctOption[] }) {
   const save = () =>
     start(async () => {
       const amt = num(target);
+      const sized = goalType === "emergency_fund";
       if (!name.trim()) return setErr("Enter a name");
-      if (amt == null || amt <= 0) return setErr("Enter a target amount greater than 0");
+      if (amt == null || amt <= 0) return setErr(sized ? "Enter how many months of spending to hold" : "Enter a target amount greater than 0");
       const r = await createGoal({
         name: name.trim(),
         goalType,
-        targetAmount: amt,
+        targetAmount: sized ? 0 : amt,
+        targetMonths: sized ? amt : null,
         targetDate: targetDate || null,
         fundingAccountId: acct ? Number(acct) : null,
         emoji,
@@ -116,15 +118,16 @@ export function AddGoal({ accounts }: { accounts: AcctOption[] }) {
           <Field label="Type">
             <Select value={goalType} onChange={(e) => setGoalType(e.target.value)} options={GOAL_TYPES.map((t) => ({ value: t, label: GOAL_TYPE_META[t].label }))} />
           </Field>
-          <Field label="Target" error={err}>
+          <Field label={goalType === "emergency_fund" ? "Months of spending" : "Target"} error={err} hint={goalType === "emergency_fund" ? "Grows with what you actually spend" : undefined}>
             <Input
-              money
+              money={goalType !== "emergency_fund"}
+              inputMode="decimal"
               value={target}
               onChange={(e) => {
                 setTarget(e.target.value);
                 setErr(null);
               }}
-              placeholder="5000"
+              placeholder={goalType === "emergency_fund" ? "3" : "5000"}
               invalid={!!err}
             />
           </Field>

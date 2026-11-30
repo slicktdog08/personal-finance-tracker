@@ -66,6 +66,7 @@ import {
   BUDGET_EXCLUDED_CATEGORIES,
   CASH_SOURCE_CATEGORY,
   SAVINGS_CATEGORY,
+  DEFAULT_EMERGENCY_MONTHS,
 } from "@/constants/enums";
 import { effectiveHeld } from "@/server/lib/cash";
 import { dateToYearMonth, monthBounds, parsePeriodLabel, periodLabel } from "@/server/lib/period";
@@ -2599,6 +2600,7 @@ export interface GoalProgressRow {
   name: string;
   goalType: string;
   targetAmount: number;
+  targetMonths: number | null; // emergency fund only
   targetDate: string | null;
   fundingAccountId: number | null;
   fundingAccountLabel: string | null;
@@ -2617,6 +2619,24 @@ export interface GoalProgressRow {
   shortfall: number; // max(0, funded - backed) — how far the goal has regressed
 }
 
+/**
+ * Average monthly spending over the `months` full months before `periodLabel` (default: the
+ * current month) — the yardstick for emergency-fund size and runway. Income, internal moves and
+ * savings are left out, like any budget spending line.
+ */
+export async function getTrailingMonthlySpend(periodLabel?: string, months = 3): Promise<number> {
+  await requireSession();
+  const { trailingMonthlySpend } = await import("@/server/lib/net-worth-stats");
+  const label = periodLabel ?? todayIso().slice(0, 7);
+  const all = await getPeriods(); // newest first
+  const prior = all.filter((p) => p.label < label).slice(0, months);
+  const spend = await Promise.all(prior.map((p) => getCategorySpend(p.label)));
+  return trailingMonthlySpend(
+    spend.map((rows) => ({ rows: rows.map((r) => ({ category: r.category, total: toNum(r.total) ?? 0 })) })),
+    [...BUDGET_EXCLUDED_CATEGORIES, CASH_SOURCE_CATEGORY],
+  );
+}
+
 export async function getGoalsWithProgress(asOf?: string): Promise<GoalProgressRow[]> {
   await requireSession();
   const goals = await db
@@ -2624,6 +2644,9 @@ export async function getGoalsWithProgress(asOf?: string): Promise<GoalProgressR
     .from(savingsGoals)
     .orderBy(asc(savingsGoals.sortOrder), asc(savingsGoals.id));
   if (!goals.length) return [];
+  // An emergency fund sized in months tracks spending: its target is recomputed on every read.
+  const sized = goals.some((g) => g.goalType === "emergency_fund" && toNum(g.targetMonths) != null);
+  const monthlySpend = sized ? await getTrailingMonthlySpend(asOf?.slice(0, 7)) : 0;
 
   const sums = await db
     .select({
@@ -2676,7 +2699,11 @@ export async function getGoalsWithProgress(asOf?: string): Promise<GoalProgressR
       id: g.id,
       name: g.name,
       goalType: g.goalType,
-      targetAmount: toNum(g.targetAmount) ?? 0,
+      targetAmount:
+        g.goalType === "emergency_fund" && toNum(g.targetMonths) != null && monthlySpend > 0
+          ? round2((toNum(g.targetMonths) ?? 0) * monthlySpend)
+          : toNum(g.targetAmount) ?? 0,
+      targetMonths: toNum(g.targetMonths),
       targetDate: g.targetDate,
       fundingAccountId: g.fundingAccountId,
       fundingAccountLabel: info?.label ?? null,
@@ -2800,10 +2827,12 @@ export async function getPaySchedule(): Promise<PayScheduleRow | null> {
 
 export interface BudgetLineRow {
   id: number;
-  kind: string; // category | debt
+  kind: string; // category | debt | savings
   label: string;
   category: string | null;
   accountId: number | null;
+  /** Savings lines only: the goal this line funds; its actual is that goal's contributions this month. */
+  goalId: number | null;
   planned: number;
   minimum: number | null;
   isTarget: boolean;
@@ -3077,13 +3106,15 @@ export async function getBudgetView(periodLabel: string): Promise<BudgetView | n
   // a meaningful pending/balance-today comparison, like the dashboard.
   const today = todayIso();
   const isCurrent = today.slice(0, 7) === periodLabel;
-  const [carryCost, paidBy, chargedBy, settledBills, rebalanceStart, pendingTxns] = await Promise.all([
+  const goalIds = [...new Set(lines.map((l) => l.goalId).filter((g): g is number => g != null))];
+  const [carryCost, paidBy, chargedBy, settledBills, rebalanceStart, pendingTxns, contributedBy] = await Promise.all([
     carryCostForPeriod(periodLabel, liabNow.map((l) => l.id)),
     debtPaymentsForPeriod(periodLabel, debtAccts),
     liabilityChargesForPeriod(periodLabel, debtAccts.map((a) => a.id)),
     settledBillsForPeriod(periodLabel, debtAccts.map((a) => a.billId).filter((b): b is number => b != null)),
     isCurrent && debtAccts.length ? getLiabilityStartBalances(start, today) : Promise.resolve(null),
     isCurrent && debtAccts.length ? getPendingTransactions() : Promise.resolve([]),
+    goalContributionsBetween(goalIds, start, end),
   ]);
   // Once a card's payoff is paid, the rebalance measures against the plan's balance, not the start.
   const plans = rebalancePlans(
@@ -3152,6 +3183,7 @@ export async function getBudgetView(periodLabel: string): Promise<BudgetView | n
       label: l.label,
       category: l.category,
       accountId: l.accountId,
+      goalId: l.goalId ?? null,
       planned,
       // The account's minimum as of the month wins over the one copied onto the line when it was
       // added: minimums change month to month, and a stale copy floored the plan above the real one.
@@ -3168,9 +3200,11 @@ export async function getBudgetView(periodLabel: string): Promise<BudgetView | n
       standing: rebalanceRow ? cardStanding(rebalanceRow) : null,
       actual: progress
         ? progress.actual
-        : l.category
-          ? spendBy.get(l.category) ?? 0
-          : 0,
+        : l.goalId != null
+          ? contributedBy.get(l.goalId) ?? 0 // a goal line is funded when money is logged to the goal
+          : l.category
+            ? spendBy.get(l.category) ?? 0
+            : 0,
       color: meta?.color ?? null,
       emoji: meta?.emoji ?? null,
       accountLabel: now ? now.label ?? `••${now.accountNumber}` : null,
@@ -3278,12 +3312,26 @@ export async function getPreviousBudgetPlan(periodLabel: string): Promise<{
       label: l.label,
       category: l.category,
       accountId: l.accountId,
+      goalId: l.goalId ?? null,
       planned: toNum(l.planned) ?? 0,
       minimum: toNum(l.minimum),
       isTarget: !!l.isTarget,
       locked: !!l.locked,
     })),
   };
+}
+
+/** Net contributions per goal with occurred_on in [start, end]. */
+async function goalContributionsBetween(goalIds: number[], start: string, end: string): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  if (!goalIds.length) return out;
+  const rows = await db
+    .select({ goalId: goalContributions.goalId, total: sql<string>`COALESCE(SUM(${goalContributions.amount}), 0)` })
+    .from(goalContributions)
+    .where(and(inArray(goalContributions.goalId, goalIds), gte(goalContributions.occurredOn, start), lte(goalContributions.occurredOn, end)))
+    .groupBy(goalContributions.goalId);
+  for (const r of rows) out.set(r.goalId, round2(toNum(r.total) ?? 0));
+  return out;
 }
 
 // What the setup wizard needs to draft a plan for a month that has no budget yet.
@@ -3297,6 +3345,8 @@ export interface BudgetInputs {
   categories: CategoryOption[];
   /** The previous month's plan, when one exists — "Copy last month" starts here. */
   previous: Awaited<ReturnType<typeof getPreviousBudgetPlan>>;
+  /** Savings goals as the net-worth planner reads them (funded = backed by its account). */
+  goals: import("@/server/lib/budget").GoalForPlan[];
 }
 
 export async function getBudgetInputs(periodLabel: string, lookback = 3): Promise<BudgetInputs> {
@@ -3308,11 +3358,12 @@ export async function getBudgetInputs(periodLabel: string, lookback = 3): Promis
   const prior = idx >= 0 ? all.slice(idx + 1, idx + 1 + lookback) : all.slice(0, lookback);
   const target = idx >= 0 ? all[idx] : null;
 
-  const [debts, schedule, categories, previous, ...spend] = await Promise.all([
+  const [debts, schedule, categories, previous, goalRows, ...spend] = await Promise.all([
     getDebtInputs(),
     getPaySchedule(),
     getCategoryOptionsRich(),
     getPreviousBudgetPlan(periodLabel),
+    getGoalsWithProgress(),
     ...prior.map((p) => getCategorySpend(p.label)),
   ]);
 
@@ -3337,7 +3388,72 @@ export async function getBudgetInputs(periodLabel: string, lookback = 3): Promis
     billsTotal,
     categories,
     previous,
+    goals: goalRows.map(goalForPlan),
   };
+}
+
+function goalForPlan(g: GoalProgressRow): import("@/server/lib/budget").GoalForPlan {
+  return {
+    id: g.id,
+    name: g.name,
+    goalType: g.goalType,
+    status: g.status,
+    targetAmount: g.targetAmount,
+    targetMonths: g.targetMonths,
+    targetDate: g.targetDate,
+    funded: g.backed,
+  };
+}
+
+/**
+ * Everything the net-worth headline needs beyond the budget view: month-end net worth now and a
+ * month earlier, trailing spending (for runway and emergency-fund sizing), and the goals.
+ */
+export async function getNetWorthSummary(view: BudgetView): Promise<import("@/server/lib/net-worth-stats").NetWorthStats & { trend: { label: string; value: number }[] }> {
+  await requireSession();
+  const { computeNetWorthStats } = await import("@/server/lib/net-worth-stats");
+  const { isSnowballDebt } = await import("@/server/lib/budget");
+  const [trends, goalRows, monthlySpend] = await Promise.all([
+    getBalanceTrends(),
+    getGoalsWithProgress(),
+    getTrailingMonthlySpend(view.periodLabel),
+  ]);
+  const at = trends.findIndex((t) => t.label === view.periodLabel);
+  const nowPt = at >= 0 ? trends[at] : null;
+  const startPt = at > 0 ? trends[at - 1] : null;
+  const active = goalRows.filter((g) => g.status === "active" && g.goalType !== "debt_payoff");
+  const emergency = active.find((g) => g.goalType === "emergency_fund");
+  const stats = computeNetWorthStats({
+    year: view.year,
+    month: view.month,
+    plannedIncome: view.plannedIncome,
+    actualIncome: view.actualIncome,
+    lines: view.lines.map((l) => ({ kind: l.kind as "category" | "debt" | "savings", planned: l.planned, actual: l.actual, goalId: l.goalId })),
+    unplannedSpend: view.unplannedSpend.total,
+    carryCost: view.carryCost,
+    // Cards are paid in full, so only parked (low-APR) balances are expected to accrue interest.
+    plannedInterest: round2(
+      view.debts.filter((d) => !isSnowballDebt(d)).reduce((s, d) => s + (d.balance * (d.apr ?? 0)) / 1200, 0),
+    ),
+    netWorthStart: startPt ? round2(netWorthOf(startPt)) : null,
+    netWorthNow: nowPt ? round2(netWorthOf(nowPt)) : null,
+    cashNow: view.cash.now,
+    monthlySpend,
+    targetMonths: emergency?.targetMonths ?? DEFAULT_EMERGENCY_MONTHS,
+    goals: active.map((g) => ({
+      id: g.id,
+      name: g.name,
+      goalType: g.goalType,
+      target: g.targetAmount, // emergency funds already resolved to months × spend
+      funded: g.backed,
+      emoji: g.emoji,
+      color: g.color,
+    })),
+  });
+  const trend = trends
+    .slice(Math.max(0, (at >= 0 ? at : trends.length - 1) - 11), (at >= 0 ? at : trends.length - 1) + 1)
+    .map((t) => ({ label: t.label, value: round2(netWorthOf(t)) }));
+  return { ...stats, trend };
 }
 
 // ---- Cash projection inputs ----------------------------------------------------------------

@@ -30,7 +30,10 @@ import {
   getStatusConfig,
   getTransactionsPage,
   getUncategorizedCount,
+  getNetWorthSummary,
 } from "@/server/queries";
+import { getFinancialFocus } from "@/server/focus";
+import { FINANCIAL_FOCUS_META } from "@/constants/enums";
 import { monthlyInterest } from "@/server/lib/debt";
 import { projectPayoff } from "@/server/lib/budget";
 import { resolvePaydays, todayIso } from "@/server/lib/pay-schedule";
@@ -72,16 +75,18 @@ export function registerReadTools(server: McpServer) {
     {
       title: "Advisor context",
       description:
-        "Call this FIRST in any advisory conversation. Returns the standing financial plan (income, debt strategy, rent target, emergency fund rules), known data caveats, today's date and the latest tracked month. Cheap to call. If the plan here is out of date, offer to fix it with update_advisor_profile.",
+        "Call this FIRST in any advisory conversation. Returns the app-wide `focus` (debt_payoff or net_worth — frame advice by it), the standing financial plan (income, debt strategy, rent target, emergency fund rules), known data caveats, today's date and the latest tracked month. Cheap to call. If the plan here is out of date, offer to fix it with update_advisor_profile.",
       inputSchema: z.object({}),
       annotations: READ_ONLY,
     },
     async () => {
-      const [latest, profile] = await Promise.all([getLatestPeriod(), getAdvisorProfile()]);
+      const [latest, profile, focus] = await Promise.all([getLatestPeriod(), getAdvisorProfile(), getFinancialFocus()]);
       return ok({
         today: todayIso(),
         currentPeriod: currentPeriodLabel(),
         latestTrackedPeriod: latest?.label ?? null,
+        // The owner's chosen focus, set in the app. It outranks any older strategy text in the profile.
+        focus: { value: focus, ...FINANCIAL_FOCUS_META[focus] },
         ...profile,
       });
     },
@@ -696,17 +701,28 @@ export function registerReadTools(server: McpServer) {
     {
       title: "Budget for a month",
       description:
-        "The month's budget plan with every line's planned vs. actual, the debt target, planned vs. actual income, and cash at month start vs. now. A debt line's actual is PAYOFF: linked payments minus new charges on that card this month (paying back new spending only rebalances the card); `paid` and `charged` give both sides. Returns null when the month has no budget.",
+        "The month's budget plan with every line's planned vs. actual, the leftover target (a debt in payoff mode, the Invest line in net-worth mode), planned vs. actual income, and cash at month start vs. now. A debt line's actual is PAYOFF: linked payments minus new charges on that card this month (paying back new spending only rebalances the card); `paid` and `charged` give both sides. A savings line with a goalId is measured by contributions logged to that goal this month. Under the net_worth focus, `netWorth` adds the savings rate (planned vs. actual), net-worth change this month (markets included), emergency runway in months, and each goal's ETA. Returns null when the month has no budget.",
       inputSchema: z.object({ period: periodArg }),
       annotations: READ_ONLY,
     },
     async ({ period }) => {
       const label = resolvePeriodLabel(period);
       if (!label) return fail(`Invalid period "${period}". Use YYYY-MM.`);
-      const budget = await getBudgetView(label);
-      if (!budget) return ok({ period: label, budget: null, note: "No budget for this month." });
+      const [budget, focus] = await Promise.all([getBudgetView(label), getFinancialFocus()]);
+      if (!budget) return ok({ period: label, focus, budget: null, note: "No budget for this month." });
+      const nw = focus === "net_worth" || budget.mode === "net_worth" ? await getNetWorthSummary(budget) : null;
       return ok({
         period: label,
+        focus,
+        netWorth: nw
+          ? {
+              saved: nw.saved,
+              netWorth: nw.netWorth,
+              runway: nw.runway,
+              goals: nw.goals.map((g) => ({ goalId: g.goalId, name: g.name, target: g.target, funded: g.funded, plannedThisMonth: g.plannedMonthly, eta: g.eta, done: g.done })),
+              trend: nw.trend,
+            }
+          : null,
         budget: {
           budgetId: budget.id,
           mode: budget.mode,
@@ -723,6 +739,7 @@ export function registerReadTools(server: McpServer) {
             label: l.label,
             category: l.category,
             accountId: l.accountId,
+            ...(l.kind === "savings" ? { goalId: l.goalId } : {}),
             planned: money0(l.planned),
             actual: money0(l.actual),
             remaining: money0(l.planned - l.actual),

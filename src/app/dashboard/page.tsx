@@ -10,6 +10,8 @@ import { SafeToSpend } from "@/components/dashboard/SafeToSpend";
 import { ComingUp, type ComingUpMeta } from "@/components/dashboard/ComingUp";
 import { AttentionStrip, type AttentionItem } from "@/components/dashboard/AttentionStrip";
 import { DebtPayoff } from "@/components/dashboard/DebtPayoff";
+import { NetWorthGrowth } from "@/components/dashboard/NetWorthGrowth";
+import { getFinancialFocus } from "@/server/focus";
 import { CardRebalance } from "@/components/dashboard/CardRebalance";
 import { NetWorth } from "@/components/dashboard/NetWorth";
 import { BudgetCard } from "@/components/dashboard/BudgetCard";
@@ -51,6 +53,7 @@ import {
   getGoalsWithProgress,
   getPaySchedule,
   getBudgetView,
+  getNetWorthSummary,
   getCashProjection,
   getDailyCashOnHand,
   getDashboardLayout,
@@ -169,6 +172,7 @@ export default async function DashboardPage({
     investAccounts,
     holdings,
     lastMonthBudget,
+    focus,
   ] = await Promise.all([
     getInstances(selected.id),
     getCategorySpend(selected.label),
@@ -202,7 +206,10 @@ export default async function DashboardPage({
     isCurrentMonth ? getInvestmentHoldings() : Promise.resolve([]),
     // Is last month still open? Closing it out freezes the plan and writes the outcome report.
     isCurrentMonth ? getBudgetCloseState(windowStartLabel(selected.label, 2)) : Promise.resolve(null),
+    getFinancialFocus(),
   ]);
+  // The net-worth focus replaces the payoff widget (same layout slot) with savings + runway.
+  const netWorthStats = focus === "net_worth" && budget ? await getNetWorthSummary(budget) : null;
   // The last six months up to the one viewed, for the category small multiples. The viewed month's
   // spend is already in hand; the rest come back from one grouped query.
   const trendLabels = periods
@@ -737,8 +744,16 @@ export default async function DashboardPage({
       </Card>,
     );
 
-  // 3 · Is it going down? Debt, the month's budget, net worth.
-  if (hotNow > 0 || allDebtNow > 0)
+  // 3 · Is it going down (debt) — or up (net worth)? Then the month's budget.
+  if (focus === "net_worth")
+    add(
+      "debt-payoff",
+      "Net worth growth",
+      <Card title="Net worth growth" action={<CardLink href={`/budget?period=${selected.label}`}>Budget</CardLink>}>
+        <NetWorthGrowth stats={netWorthStats} periodLabel={selected.label} />
+      </Card>,
+    );
+  else if (hotNow > 0 || allDebtNow > 0)
     add(
       "debt-payoff",
       "Debt payoff",
