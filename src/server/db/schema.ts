@@ -579,6 +579,9 @@ export const savingsGoals = mysqlTable(
     name: varchar("name", { length: 191 }).notNull(),
     goalType: varchar("goal_type", { length: 32 }).notNull().default("savings"),
     targetAmount: decimal("target_amount", { precision: 12, scale: 2 }).notNull(),
+    // Emergency-fund goals only: size in months of trailing spending (target_amount is then the
+    // last figure computed from it). Null for every other goal.
+    targetMonths: decimal("target_months", { precision: 4, scale: 1 }),
     targetDate: date("target_date", { mode: "string" }),
     fundingAccountId: int("funding_account_id").references(() => accounts.id),
     color: varchar("color", { length: 16 }).notNull().default("#3b82f6"),
@@ -680,7 +683,8 @@ export const budgets = mysqlTable(
 // the month's net spend in `category` (same rule as the dashboard — cash offsets included);
 // a `debt` line sums Debit payments linked to `accountId`'s bill. `planned` is the full
 // planned amount; debt lines also snapshot `minimum` at planning time so "min + extra" stays
-// readable after the account's minimum changes. `isTarget` marks the snowball focus debt.
+// readable after the account's minimum changes. `isTarget` marks the line that absorbs the
+// leftover: the snowball focus debt, or (net-worth mode) the open-ended savings sweep line.
 // Cascades with its budget; an account deletion just unlinks the line.
 export const budgetLines = mysqlTable(
   "budget_lines",
@@ -693,6 +697,9 @@ export const budgetLines = mysqlTable(
     label: varchar("label", { length: 191 }).notNull(),
     category: varchar("category", { length: 48 }),
     accountId: int("account_id").references(() => accounts.id, { onDelete: "set null" }),
+    // Savings lines only: the goal this line funds (a net-worth destination). Null = plain savings
+    // (cash-growth reality check) or, with is_target, the open-ended "Invest" sweep line.
+    goalId: int("goal_id").references(() => savingsGoals.id, { onDelete: "set null" }),
     planned: decimal("planned", { precision: 12, scale: 2 }).notNull().default("0.00"),
     minimum: decimal("minimum", { precision: 12, scale: 2 }),
     isTarget: boolean("is_target").notNull().default(false),
@@ -707,7 +714,7 @@ export const budgetLines = mysqlTable(
       .default(sql`CURRENT_TIMESTAMP`)
       .onUpdateNow(),
   },
-  (t) => [index("idx_bl_budget").on(t.budgetId), index("idx_bl_account").on(t.accountId)],
+  (t) => [index("idx_bl_budget").on(t.budgetId), index("idx_bl_account").on(t.accountId), index("idx_bl_goal").on(t.goalId)],
 );
 
 // What the cash projection said on a given day for a month — written once per (period, day),

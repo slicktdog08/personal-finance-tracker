@@ -13,7 +13,9 @@ import {
   getCategoryOptionsRich,
   getCashProjection,
   getDailyCashOnHand,
+  getNetWorthSummary,
 } from "@/server/queries";
+import { getFinancialFocus } from "@/server/focus";
 import { projectPayoff, isSnowballDebt, type DebtInput } from "@/server/lib/budget";
 import type { DebtStrategy } from "@/constants/enums";
 import { prettyPeriod, defaultPeriod } from "@/server/lib/period";
@@ -54,10 +56,11 @@ export default async function BudgetPage({ searchParams }: { searchParams: Promi
   const selected = periods.find((p) => p.label === wanted) ?? defaultPeriod(periods, todayIso());
   const pretty = prettyPeriod(selected.year, selected.month);
 
-  const [view, budgeted, categories] = await Promise.all([
+  const [view, budgeted, categories, focus] = await Promise.all([
     getBudgetView(selected.label),
     getBudgetedPeriodLabels(),
     getCategoryOptionsRich(),
+    getFinancialFocus(),
   ]);
   const inputs = view ? null : await getBudgetInputs(selected.label);
 
@@ -94,9 +97,13 @@ export default async function BudgetPage({ searchParams }: { searchParams: Promi
     }
   }
 
-  const [cash, dailyCash] = view
-    ? await Promise.all([getCashProjection(view), getDailyCashOnHand(selected.label)])
-    : [null, []];
+  const [cash, dailyCash, netWorth] = view
+    ? await Promise.all([
+        getCashProjection(view),
+        getDailyCashOnHand(selected.label),
+        focus === "net_worth" ? getNetWorthSummary(view) : Promise.resolve(null),
+      ])
+    : [null, [], null];
 
   const navPeriods = [...periods]
     .map((p) => ({
@@ -132,6 +139,8 @@ export default async function BudgetPage({ searchParams }: { searchParams: Promi
         projectedEndCash={cash?.endBalance ?? null}
         today={today}
         nextPaycheck={nextPaycheck}
+        focus={focus}
+        netWorth={netWorth}
       />
     );
   }
@@ -139,7 +148,7 @@ export default async function BudgetPage({ searchParams }: { searchParams: Promi
   return (
     <div className="space-y-8">
       <PageHeader eyebrow={pretty} title="Budget" description={<>No plan for {pretty} yet. Pick how to start.</>} actions={nav} />
-      <BudgetSetup periodLabel={selected.label} pretty={pretty} year={selected.year} month={selected.month} inputs={inputs!} />
+      <BudgetSetup periodLabel={selected.label} pretty={pretty} year={selected.year} month={selected.month} inputs={inputs!} focus={focus} />
     </div>
   );
 }
