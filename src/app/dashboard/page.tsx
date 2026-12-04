@@ -310,6 +310,20 @@ export default async function DashboardPage({
     : null;
   const rebalanceOwe = rebalance?.owe ?? 0;
 
+  // ---- Pending on checking (current month only): charges the bank hasn't posted yet ----
+  // Checking balances are posted balances, so a pending debit is money already spoken for. Net of
+  // pending deposits. A pending card payment from checking is counted here and has already been
+  // taken off the card's rebalance (pendingPayments), so stacking the two counts it once.
+  const checkingIds = new Set(cashAccounts.filter((a) => a.accountType === "Checking").map((a) => a.id));
+  const checkingPendingTxns = isCurrentMonth
+    ? pendingTxns.filter((t) => t.accountId != null && checkingIds.has(t.accountId))
+    : [];
+  const checkingPending =
+    Math.round(
+      checkingPendingTxns.reduce((s, t) => s + (toNum(t.amount) ?? 0) * (t.direction === "Credit" ? -1 : 1), 0) * 100,
+    ) / 100;
+  const hasCheckingPending = checkingPendingTxns.length > 0;
+
   // ---- Loans (as of end of selected month): balance owed + interest + min payment ----
   let debtOwed = 0;
   let debtMonthlyInterest = 0;
@@ -872,6 +886,17 @@ export default async function DashboardPage({
           </Link>
         )
       }
+      caption2={
+        hasRecordedCash && hasCheckingPending ? (
+          <>
+            <Money value={cashTotal - rebalanceOwe - checkingPending} kind="neutral" whole /> after{" "}
+            {rebalanceOwe > 0 ? "rebalance + " : ""}
+            <Link href="/transactions?pending=1" className="hover:underline">
+              pending checking
+            </Link>
+          </>
+        ) : null
+      }
       stats={
         hasRecordedCash
           ? [
@@ -881,6 +906,8 @@ export default async function DashboardPage({
               // Card charges not yet paid back are cash that's already spoken for — it leaves
               // with the rebalance payment. Pending, in effect.
               ...(rebalanceOwe > 0 ? [{ label: "Card rebalance", value: -rebalanceOwe }] : []),
+              // Checking charges the bank hasn't posted yet (net of pending deposits).
+              ...(hasCheckingPending ? [{ label: "Pending checking", value: -checkingPending }] : []),
             ]
           : []
       }
@@ -1224,6 +1251,7 @@ function StandingTile({
   kind,
   value,
   caption,
+  caption2,
   stats,
   trend,
   trendColor,
@@ -1234,6 +1262,8 @@ function StandingTile({
   kind: "neutral" | "owed";
   value: number | null;
   caption: React.ReactNode;
+  /** An optional second caption line under the first. */
+  caption2?: React.ReactNode;
   stats: { label: string; value: number; warn?: boolean }[];
   trend: { label: string; value: number | null }[] | null;
   trendColor: string;
@@ -1241,7 +1271,13 @@ function StandingTile({
 }) {
   return (
     <Card>
-      <StatTile label={label} icon={icon} kind={kind} value={value ?? <span className="text-fg-3">—</span>} sub={<span className="block truncate">{caption}</span>} />
+      <StatTile label={label} icon={icon} kind={kind} value={value ?? <span className="text-fg-3">—</span>} sub={
+          <>
+            <span className="block truncate">{caption}</span>
+            {caption2 && <span className="block truncate">{caption2}</span>}
+          </>
+        }
+      />
       {stats.length > 0 && (
         <dl className="mt-3 hidden sm:flex flex-wrap gap-x-4 gap-y-1">
           {stats.map((s) => (
