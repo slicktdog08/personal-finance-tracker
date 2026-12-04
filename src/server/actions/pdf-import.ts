@@ -26,6 +26,13 @@ import type {
 import { requireSession } from "@/server/auth/session";
 import { dayBefore, planBalanceWrites, statementPoints } from "@/server/lib/pdf/balances";
 import { attachPendingMatches } from "@/server/pending";
+import {
+  documentsEnabled,
+  linkStatementDocument,
+  storeDocument,
+  sweepPendingDocuments,
+  type StatementLink,
+} from "@/server/lib/documents/store";
 
 // Build dedup-aware, category-aware preview rows for one statement's transactions and a
 // chosen account. Mirrors the CSV analyze in actions/import.ts so both paths dedup and
@@ -170,6 +177,7 @@ function buildBalanceSuggestions(
 
 export async function parsePdfStatements(files: PdfFileInput[]): Promise<ParsedStatement[]> {
   await requireSession();
+  if (documentsEnabled()) await sweepPendingDocuments().catch(() => 0);
   const rules = await loadRules();
   const out: ParsedStatement[] = [];
 
@@ -191,6 +199,21 @@ export async function parsePdfStatements(files: PdfFileInput[]): Promise<ParsedS
         ]),
       );
       continue;
+    }
+
+    // Keep the PDF itself. Held as pending until the import commits (an abandoned preview is
+    // swept a day later); a storage failure never blocks the import.
+    let documentId: number | null = null;
+    let storageNote: string | null = null;
+    if (documentsEnabled()) {
+      try {
+        documentId = (
+          // Its own copy: pdf.js may have detached the buffer it parsed.
+          await storeDocument({ bytes: Buffer.from(f.dataB64, "base64"), filename: f.name, kind: "statement", source: "import", status: "pending" })
+        ).id;
+      } catch (e) {
+        storageNote = `The PDF could not be kept in Documents: ${e instanceof Error ? e.message : String(e)}`;
+      }
     }
 
     // One reviewable statement per account the PDF covers.
@@ -243,8 +266,9 @@ export async function parsePdfStatements(files: PdfFileInput[]): Promise<ParsedS
         positions: result.positions ?? null,
         dailyBalances: result.dailyBalances ?? [],
         reconciled,
-        notes: result.notes,
+        notes: storageNote ? [...result.notes, storageNote] : result.notes,
         sampleLines: extracted.lines.slice(0, 12),
+        documentId,
       });
     }
   }
@@ -286,6 +310,7 @@ function unrecognized(
     reconciled: null,
     notes,
     sampleLines,
+    documentId: null,
   };
 }
 
@@ -320,6 +345,8 @@ export async function commitPdfStatements(
   let billsLinked = 0;
   let tradesRecorded = 0;
   let positionsRecorded = 0;
+  // Per stored PDF, the accounts (and import batches) its statements landed in.
+  const docLinks = new Map<number, StatementLink[]>();
 
   // Ensure every referenced account exists (covers balance-only statements too).
   const acctNums = [...new Set(statements.map((s) => s.accountNumber).filter(Boolean))];
@@ -362,8 +389,10 @@ export async function commitPdfStatements(
       }
       rows.push(row);
     }
+    let batchId: number | null = null;
     if (rows.length) {
       const res = await commitImport(s.filename, rows, [], "pdf");
+      batchId = res.batchId;
       inserted += res.inserted;
       duplicates += res.duplicates;
       finalized += res.finalized;
@@ -372,6 +401,17 @@ export async function commitPdfStatements(
       billsLinked += res.billsLinked;
     }
     const acctId = s.accountNumber ? acctMap.get(s.accountNumber) : undefined;
+    if (s.documentId && acctId) {
+      const links = docLinks.get(s.documentId) ?? [];
+      links.push({
+        accountId: acctId,
+        importBatchId: batchId,
+        periodStart: s.periodStart ?? null,
+        periodEnd: s.periodEnd ?? null,
+        institution: s.institution,
+      });
+      docLinks.set(s.documentId, links);
+    }
     if (acctId) {
       // Holdings movements: their own ledger, deduplicated by hash so re-importing a statement
       // (or its corrected reissue) adds nothing.
@@ -457,11 +497,23 @@ export async function commitPdfStatements(
     }
   }
 
+  // Confirm the kept PDFs. After the financial writes, and never fatal: the import has landed.
+  let documentsStored = 0;
+  for (const [documentId, links] of docLinks) {
+    try {
+      await linkStatementDocument(documentId, links);
+      documentsStored++;
+    } catch (e) {
+      console.error(`[documents] could not link document ${documentId}:`, e);
+    }
+  }
+
   revalidatePath("/accounts");
   revalidatePath("/transactions");
   revalidatePath("/dashboard");
   revalidatePath("/import");
   return {
+    documentsStored,
     statements: statements.length,
     inserted,
     duplicates,
