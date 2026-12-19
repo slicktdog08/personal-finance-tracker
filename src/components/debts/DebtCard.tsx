@@ -11,6 +11,7 @@ import { Sheet } from "@/components/ui/Sheet";
 import { debtMinimumHash } from "@/components/debts/links";
 import { StatementList } from "@/components/documents/StatementList";
 import type { AccountStatement } from "@/server/documents";
+import { ArchiveAccountButton } from "@/components/accounts/ArchiveAccount";
 
 export interface DebtLedgerRow {
   id: number;
@@ -63,6 +64,7 @@ export function DebtCard({
   lastTxn,
   order = { rank: null, isTarget: false, paidOffOn: null },
   statements = [],
+  archived = false,
 }: {
   debt: DebtInfo;
   ledger: DebtLedgerRow[];
@@ -72,6 +74,8 @@ export function DebtCard({
   order?: DebtRank;
   /** Stored statement PDFs for this card or loan (documents vault), newest first. */
   statements?: AccountStatement[];
+  /** Archived (paid off / closed): kept for history, out of the payoff order. */
+  archived?: boolean;
 }) {
   const [pending, start] = useTransition();
   const [recording, setRecording] = useState(false);
@@ -113,7 +117,7 @@ export function DebtCard({
   });
 
   const sub = [debt.institution, debt.accountType].filter(Boolean).join(" · ");
-  const status = paidOff ? null : parked ? `stays on minimum (under ${SNOWBALL_MIN_APR}% APR)` : order.isTarget ? "getting the extra" : null;
+  const status = archived || paidOff ? null : parked ? `stays on minimum (under ${SNOWBALL_MIN_APR}% APR)` : order.isTarget ? "getting the extra" : null;
 
   return (
     <Card id={debtMinimumHash(debt.id)} className="scroll-mt-24">
@@ -132,6 +136,7 @@ export function DebtCard({
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold">{name}</span>
               {paidOff && <Badge label="Paid off" color="var(--mp-money-income)" icon="check" size="sm" />}
+              {archived && <Badge label="Archived" color="var(--mp-text-3)" icon="archive" size="sm" />}
             </div>
             <div className="text-xs text-fg-3">
               {sub}
@@ -146,6 +151,7 @@ export function DebtCard({
             Record balance
           </Button>
           <IconButton size="sm" icon="settings" label="Edit details" onClick={() => setEditing(true)} />
+          <ArchiveAccountButton compact accountId={debt.id} archived={archived} />
           <IconButton size="sm" icon={expanded ? "chevron-up" : "chevron-down"} label={expanded ? "Hide history" : "Show history"} aria-expanded={expanded} onClick={() => setExpanded((x) => !x)} />
         </div>
       </div>

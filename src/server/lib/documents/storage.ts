@@ -76,7 +76,13 @@ class S3Store implements DocumentStore {
       ({ S3Client }) =>
         new S3Client({
           region: this.region,
-          ...(this.endpoint && { endpoint: this.endpoint, forcePathStyle: true }),
+          ...(this.endpoint && {
+            endpoint: this.endpoint,
+            forcePathStyle: true,
+            // S3-compatible stores don't all accept the SDK's default checksum trailers.
+            requestChecksumCalculation: "WHEN_REQUIRED" as const,
+            responseChecksumValidation: "WHEN_REQUIRED" as const,
+          }),
         }),
     );
     return this.client;
@@ -94,8 +100,9 @@ class S3Store implements DocumentStore {
         Key: this.objectKey(key),
         Body: blob,
         ContentType: "application/octet-stream",
-        // Belt and braces on top of the app's own encryption.
-        ServerSideEncryption: "AES256",
+        // Belt and braces on top of the app's own encryption. AWS only: MinIO without a KMS
+        // refuses the header.
+        ...(!this.endpoint && { ServerSideEncryption: "AES256" as const }),
       }),
     );
   }

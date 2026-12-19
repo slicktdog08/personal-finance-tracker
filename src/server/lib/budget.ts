@@ -26,6 +26,8 @@ export interface PlannedLine {
   label: string;
   category: string | null;
   accountId: number | null;
+  /** Savings lines only: the goal this line funds (net-worth destinations). */
+  goalId?: number | null;
   planned: number;
   minimum: number | null;
   isTarget: boolean;
@@ -216,6 +218,161 @@ export function buildSnowballPlan(input: {
     extra: round2(extra - pool), // what actually landed on debts beyond their minimums
     shortfall,
     targetAccountId: target?.accountId ?? null,
+  };
+}
+
+// ---- Net-worth plan -----------------------------------------------------------------------
+//
+// The "Grow net worth" generator. Same pie as the snowball (income − spending − debt), but the
+// leftover sweeps down a priority list of SAVINGS destinations instead of debts: the emergency
+// fund until it holds N months of spending, then each goal, then an open-ended "Invest" line that
+// takes whatever is left (so money is never stranded). Debt is paid, not raced: every debt line
+// plans its minimum and never receives the leftover.
+
+/** The open-ended last destination's label. Its line is the auto-rebalance sink (isTarget). */
+export const INVEST_LINE_LABEL = "Invest";
+
+export interface SavingsDestination {
+  /** Stable key for the wizard: `goal:<id>` or `invest`. */
+  key: string;
+  label: string;
+  goalId: number | null;
+  /** Most this destination can take this month; null = no limit (only the last one). */
+  room: number | null;
+}
+
+export interface GoalForPlan {
+  id: number;
+  name: string;
+  goalType: string;
+  status: string;
+  targetAmount: number;
+  /** Emergency fund only: months of spending to hold. */
+  targetMonths: number | null;
+  targetDate: string | null;
+  /** What the goal already holds (contributions, after the funding-account reality check). */
+  funded: number;
+}
+
+/** Whole months from (year, month) up to and including the target date's month; ≥ 1. */
+export function monthsUntil(targetDate: string, year: number, month: number): number {
+  const ty = Number(targetDate.slice(0, 4));
+  const tm = Number(targetDate.slice(5, 7));
+  return Math.max(1, (ty - year) * 12 + (tm - month) + 1);
+}
+
+/** An emergency fund's target: months × trailing monthly spending (falls back to the stored amount). */
+export function emergencyTarget(g: Pick<GoalForPlan, "targetMonths" | "targetAmount">, monthlySpend: number): number {
+  return g.targetMonths != null && g.targetMonths > 0 && monthlySpend > 0
+    ? round2(g.targetMonths * monthlySpend)
+    : g.targetAmount;
+}
+
+/**
+ * The destination list in sweep order. Emergency funds first (filled to target), then the other
+ * active savings goals in their own priority order — a goal with a target date asks only for its
+ * on-pace monthly share, one without asks for everything it still needs — then Invest. Debt-payoff
+ * goals are skipped: in this mode debt isn't a destination.
+ */
+export function savingsDestinations(input: {
+  goals: GoalForPlan[];
+  monthlySpend: number;
+  year: number;
+  month: number;
+}): SavingsDestination[] {
+  const active = input.goals.filter((g) => g.status === "active" && g.goalType !== "debt_payoff");
+  const ordered = [
+    ...active.filter((g) => g.goalType === "emergency_fund"),
+    ...active.filter((g) => g.goalType !== "emergency_fund"),
+  ];
+  const out: SavingsDestination[] = [];
+  for (const g of ordered) {
+    const target = g.goalType === "emergency_fund" ? emergencyTarget(g, input.monthlySpend) : g.targetAmount;
+    const remaining = Math.max(0, round2(target - g.funded));
+    if (remaining <= 0) continue;
+    const room =
+      g.goalType !== "emergency_fund" && g.targetDate
+        ? round2(remaining / monthsUntil(g.targetDate, input.year, input.month))
+        : remaining;
+    out.push({ key: `goal:${g.id}`, label: g.name, goalId: g.id, room });
+  }
+  out.push({ key: "invest", label: INVEST_LINE_LABEL, goalId: null, room: null });
+  return out;
+}
+
+export interface NetWorthPlan {
+  lines: PlannedLine[];
+  income: number;
+  spendingPlanned: number;
+  debtPlanned: number; // Σ debt lines (cards in full + loan minimums)
+  savingsPlanned: number; // Σ destination lines
+  shortfall: number;
+}
+
+/** Fill `destinations` in order with `pool`; returns each one's share (same order). */
+export function sweepDestinations(destinations: SavingsDestination[], pool: number): number[] {
+  let left = Math.max(0, round2(pool));
+  return destinations.map((d) => {
+    const take = d.room == null ? left : Math.min(left, d.room);
+    left = round2(left - take);
+    return round2(take);
+  });
+}
+
+export function buildNetWorthPlan(input: {
+  income: number;
+  debts: DebtInput[];
+  spending: { category: string; planned: number }[];
+  destinations: SavingsDestination[];
+  categoryLabel?: (c: string) => string;
+}): NetWorthPlan {
+  const spendingPlanned = round2(input.spending.reduce((s, r) => s + r.planned, 0));
+  const lines: PlannedLine[] = [];
+  let debtPlanned = 0;
+  for (const d of input.debts) {
+    if (d.balance <= 0) continue;
+    const min = d.minPayment ?? 0;
+    // Every debt at its minimum. A card paid in full still plans only the minimum: the rest of the
+    // statement settles spending the category lines already counted (paying back new charges is
+    // rebalancing, not payoff — see debtLineProgress), so planning it again would double-count.
+    const planned = round2(Math.min(min, d.balance));
+    debtPlanned += planned;
+    lines.push({ kind: "debt", label: d.label, category: null, accountId: d.accountId, planned, minimum: d.minPayment, isTarget: false });
+  }
+  debtPlanned = round2(debtPlanned);
+  for (const s of input.spending) {
+    lines.push({
+      kind: "category",
+      label: input.categoryLabel?.(s.category) ?? s.category,
+      category: s.category,
+      accountId: null,
+      planned: s.planned,
+      minimum: null,
+      isTarget: false,
+    });
+  }
+  const leftover = round2(input.income - spendingPlanned - debtPlanned);
+  const shares = sweepDestinations(input.destinations, leftover);
+  input.destinations.forEach((d, i) => {
+    // Every destination gets a line, even at $0 — the plan shows where money WOULD go next.
+    lines.push({
+      kind: "savings",
+      label: d.label,
+      category: SAVINGS_CATEGORY,
+      accountId: null,
+      goalId: d.goalId,
+      planned: shares[i],
+      minimum: null,
+      isTarget: d.room == null, // the open-ended line absorbs the leftover on every edit
+    });
+  });
+  return {
+    lines,
+    income: input.income,
+    spendingPlanned,
+    debtPlanned,
+    savingsPlanned: round2(shares.reduce((s, v) => s + v, 0)),
+    shortfall: Math.max(0, -leftover),
   };
 }
 

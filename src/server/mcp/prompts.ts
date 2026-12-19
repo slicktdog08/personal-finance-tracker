@@ -23,8 +23,8 @@ export function registerPrompts(server: McpServer) {
       userPrompt(
         [
           `Run a monthly financial review${period ? ` for ${period}` : " for the most recent complete month"}.`,
-          "Steps: call get_advisor_context, then get_period_summary for the month, get_spending_trends (6 months) for context, get_debts for the payoff picture, and get_financial_snapshot for where things stand today.",
-          "Then write the review: (1) headline — income, spending, net, and whether the month beat or missed the plan; (2) the three biggest spending categories vs. their 6-month average, naming any drift; (3) debt progress — balance change, interest paid, projected payoff date; (4) bills still outstanding; (5) exactly 2–3 concrete actions for next month with dollar amounts.",
+          "Steps: call get_advisor_context (note its `focus`), then get_period_summary for the month, get_spending_trends (6 months) for context, get_budget for the plan, and get_financial_snapshot for where things stand today. Under the debt_payoff focus also call get_debts for the payoff picture.",
+          "Then write the review: (1) headline — income, spending, net, and whether the month beat or missed the plan; (2) the three biggest spending categories vs. their 6-month average, naming any drift; (3) progress on the focus — net_worth: savings rate planned vs. actual, net-worth change, emergency runway vs. target, goal ETAs (from get_budget's `netWorth`); debt_payoff: balance change, interest paid, projected payoff date; (4) bills still outstanding; (5) exactly 2–3 concrete actions for next month with dollar amounts.",
           "Flag any data that looks incomplete (a month with suspiciously low spending, uncategorized backlog) rather than building conclusions on it.",
         ].join("\n"),
       ),
@@ -46,7 +46,7 @@ export function registerPrompts(server: McpServer) {
         [
           `Can I afford ${item} at $${amount}${recurring?.toLowerCase().startsWith("y") ? " per month" : " one-time"}?`,
           "Call get_advisor_context (for the emergency-fund and rent rules), get_financial_snapshot, get_cash_projection for the current month, and get_debts with the current plan.",
-          "Answer with a clear yes / yes-with-conditions / not-yet, then show the math: projected cash low point with and without this cost, effect on the debt-free date (re-run get_debts with a reduced monthlyBudget if it displaces debt payments), and whether the emergency fund would be touched (it must not be).",
+          "Answer with a clear yes / yes-with-conditions / not-yet, then show the math: projected cash low point with and without this cost, the effect on the focus (net_worth: the savings rate and the goal ETAs it pushes back, from get_budget; debt_payoff: the debt-free date — re-run get_debts with a reduced monthlyBudget if it displaces debt payments), and whether the emergency fund would be touched (it must not be).",
           "If recurring, model it against the ~$3,000/mo living-burn baseline and the rent target. Close with the cheaper alternative or the timing that would make it a yes.",
         ].join("\n"),
       ),
@@ -56,7 +56,7 @@ export function registerPrompts(server: McpServer) {
     "debt_payoff_plan",
     {
       title: "Debt payoff plan",
-      description: "Rebuild the payoff plan from today's balances: avalanche vs. snowball, payoff dates, interest saved, and what each extra $100/mo buys.",
+      description: "Rebuild the payoff plan from today's balances: avalanche vs. snowball, payoff dates, interest saved, and what each extra $100/mo buys. For the debt_payoff focus; under net_worth use net_worth_plan.",
       argsSchema: z.object({
         extraMonthly: z.string().optional().describe("Dollars available beyond minimums each month. If omitted, derive it from income minus living burn and bills."),
       }),
@@ -75,6 +75,24 @@ export function registerPrompts(server: McpServer) {
   );
 
   server.registerPrompt(
+    "net_worth_plan",
+    {
+      title: "Net-worth plan",
+      description: "For the net-worth focus: savings rate, emergency runway, goal ETAs, and where the next dollar should go (emergency fund, goals, investing, or the low-APR loan).",
+      argsSchema: z.object({ period: periodArg }),
+    },
+    ({ period }) =>
+      userPrompt(
+        [
+          `Review my net-worth plan${period ? ` for ${period}` : " for this month"}.`,
+          "Call get_advisor_context, get_financial_snapshot, get_budget (its `netWorth` block), get_goals and get_balance_trends.",
+          "Present: (1) savings rate planned vs. actual and what drove the gap; (2) net-worth change this month and over the trend, separating cash saved from market moves where the data allows; (3) emergency runway in months vs. the target, and the date it's reached at the current pace; (4) each goal's ETA; (5) the order the leftover should flow in next month, with dollar amounts.",
+          "Low-APR debt stays at its minimum unless the numbers clearly say otherwise; say what the interest rate would have to be for prepaying to beat saving. Don't recommend specific securities.",
+        ].join("\n"),
+      ),
+  );
+
+  server.registerPrompt(
     "budget_check_in",
     {
       title: "Budget check-in",
@@ -86,6 +104,7 @@ export function registerPrompts(server: McpServer) {
         [
           `Give me a budget check-in${period ? ` for ${period}` : " for this month"}.`,
           "Call get_advisor_context, get_budget, get_cash_projection and list_bills (onlyOutstanding) for the month.",
+          "Under the net_worth focus, judge the month by get_budget's `netWorth` (savings rate, runway, goal lines) rather than the debt target.",
           "For each budget line compare actual to the pro-rated plan for how far through the month we are; label each on-pace / watch / over. Then: bills still to go out, the projected month-end cash and low point, and whether the savings and debt-target lines will be met.",
           "End with the one adjustment that most improves the month-end outcome. If I agree to change a line, use update_budget_line — but only after I confirm.",
         ].join("\n"),

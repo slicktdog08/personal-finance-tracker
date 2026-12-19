@@ -2,12 +2,13 @@
 
 import { db } from "@/server/db";
 import { budgets, budgetLines, periods, accountBalances } from "@/server/db/schema";
-import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import {
   BUDGET_MODES,
   DEBT_STRATEGIES,
   BUDGET_LINE_KINDS,
+  SAVINGS_CATEGORY,
   type BudgetMode,
   type DebtStrategy,
 } from "@/constants/enums";
@@ -97,7 +98,8 @@ export async function createBudget(input: {
     if (lines.length) {
       await tx.insert(budgetLines).values(
         lines.map((l, i) => {
-          const isTarget = l.kind === "debt" && l.isTarget && !sawTarget;
+          // The sink: the snowball's focus debt, or net-worth mode's open-ended savings line.
+          const isTarget = (l.kind === "debt" || l.kind === "savings") && l.isTarget && !sawTarget;
           if (isTarget) sawTarget = true;
           return {
             budgetId,
@@ -105,6 +107,7 @@ export async function createBudget(input: {
             label: l.label.trim(),
             category: l.kind !== "debt" ? l.category ?? l.label.trim() : null,
             accountId: l.kind === "debt" ? l.accountId ?? null : null,
+            goalId: l.kind === "savings" ? l.goalId ?? null : null,
             planned: String(money(l.planned) ?? 0),
             minimum: l.kind === "debt" && money(l.minimum) != null ? String(money(l.minimum)) : null,
             isTarget,
@@ -160,6 +163,7 @@ export async function addBudgetLine(
     label: string;
     category?: string | null;
     accountId?: number | null;
+    goalId?: number | null;
     planned: number;
     minimum?: number | null;
   },
@@ -176,10 +180,18 @@ export async function addBudgetLine(
     return { ok: false, error: "Pick which debt this line is for." };
 
   // No two lines may measure the same thing — the actual would be counted twice.
+  // Savings lines are told apart by the goal they fund (several share the Savings category).
   const dupCond =
     input.kind === "debt"
       ? and(eq(budgetLines.budgetId, budgetId), eq(budgetLines.accountId, input.accountId!))
-      : and(eq(budgetLines.budgetId, budgetId), eq(budgetLines.category, input.category ?? label));
+      : input.kind === "savings"
+        ? and(
+            eq(budgetLines.budgetId, budgetId),
+            eq(budgetLines.kind, "savings"),
+            input.goalId != null ? eq(budgetLines.goalId, input.goalId) : isNull(budgetLines.goalId),
+            input.goalId != null ? undefined : eq(budgetLines.label, label),
+          )
+        : and(eq(budgetLines.budgetId, budgetId), eq(budgetLines.category, input.category ?? label));
   const [dup] = await db.select({ id: budgetLines.id }).from(budgetLines).where(dupCond).limit(1);
   if (dup) return { ok: false, error: "This budget already has a line for that." };
 
@@ -192,8 +204,9 @@ export async function addBudgetLine(
     budgetId,
     kind: input.kind,
     label,
-    category: input.kind !== "debt" ? input.category ?? label : null,
+    category: input.kind === "savings" ? SAVINGS_CATEGORY : input.kind !== "debt" ? input.category ?? label : null,
     accountId: input.kind === "debt" ? input.accountId ?? null : null,
+    goalId: input.kind === "savings" ? input.goalId ?? null : null,
     planned: String(planned),
     minimum: input.kind === "debt" && money(input.minimum) != null ? String(money(input.minimum)) : null,
     locked: true,
@@ -253,7 +266,7 @@ export async function deleteBudgetLine(id: number): Promise<void> {
   revalidateBudget();
 }
 
-/** Move the snowball focus to another debt line. Exactly one line carries the flag. */
+/** Move the leftover sink to another debt (snowball) or savings (net worth) line. Exactly one line carries the flag. */
 export async function setBudgetTarget(budgetId: number, lineId: number): Promise<Result> {
   await requireSession();
   if (await isFrozen(budgetId)) return { ok: false, error: FROZEN };
@@ -262,7 +275,8 @@ export async function setBudgetTarget(budgetId: number, lineId: number): Promise
     .from(budgetLines)
     .where(and(eq(budgetLines.id, lineId), eq(budgetLines.budgetId, budgetId)))
     .limit(1);
-  if (!line || line.kind !== "debt") return { ok: false, error: "Only a debt line can be the target." };
+  if (!line || (line.kind !== "debt" && line.kind !== "savings"))
+    return { ok: false, error: "Only a debt or savings line can take the leftover." };
   await db.transaction(async (tx) => {
     await tx
       .update(budgetLines)
@@ -295,6 +309,12 @@ async function applyRebalance(
   const others = lines
     .filter((l) => l.id !== target.id)
     .reduce((s, l) => s + (toNum(l.planned) ?? 0), 0);
+  // A savings sink has no minimum or balance to respect: it simply holds whatever is left.
+  if (target.kind !== "debt") {
+    const planned = Math.max(0, round2(income - others));
+    await db.update(budgetLines).set({ planned: String(planned) }).where(eq(budgetLines.id, target.id));
+    return { ok: true, planned };
+  }
   // The account's latest minimum wins over the copy taken when the line was added (see getBudgetView).
   const [minSnap] =
     target.accountId != null

@@ -165,3 +165,11 @@ Tidy-ups in the same pass:
   a query per month.
 - **Attention chips:** "<Month> not closed out" (last month has a budget that isn't finalized,
   `getBudgetCloseState`) and "N new insights".
+
+## Cash on hand — after pending checking (2026-12-04)
+
+The headline stays the posted cash total. A second caption line shows what's left once pending
+checking activity clears: `cash − card rebalance − net pending on checking accounts` (debits minus
+pending deposits), current month only, and only when a checking account has pending rows. A pending
+card payment from checking is already off the card's rebalance (`pendingPayments`), so stacking the
+two counts it once. The supporting figures gain a "Pending checking" entry.

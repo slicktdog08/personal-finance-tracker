@@ -13,7 +13,8 @@ import {
   setBudgetLinePlanned,
   setBudgetLinesLocked,
 } from "@/server/actions/budget";
-import { SAVINGS_CATEGORY, type DebtStrategy } from "@/constants/enums";
+import { SAVINGS_CATEGORY, type DebtStrategy, type FinancialFocus } from "@/constants/enums";
+import { shortMonthLabel } from "@/server/lib/period";
 import { formatMoney } from "@/server/lib/money";
 import { formatDate, monthBounds } from "@/server/lib/period";
 import { EXCESS_THRESHOLD, budgetExcess, round2, isSnowballDebt, orderDebts, type DebtInput, type PayoffProjection } from "@/server/lib/budget";
@@ -25,6 +26,8 @@ import { FlowBar } from "@/components/budget/FlowBar";
 import { BalanceDock } from "@/components/budget/BalanceDock";
 import { AmountControl } from "@/components/budget/AmountControl";
 import { PayoffCallout } from "@/components/budget/PayoffCallout";
+import { NetWorthCallout, NetWorthTiles, type NetWorthSummary } from "@/components/budget/NetWorthCallout";
+import { FocusSwitch } from "@/components/budget/FocusSwitch";
 import { MonthOutcome } from "@/components/budget/MonthOutcome";
 import { outcomeFromView } from "@/server/lib/budget-outcome";
 import { PLAN_COLORS as COLORS } from "@/components/budget/colors";
@@ -54,6 +57,8 @@ export function BudgetView({
   projectedEndCash = null,
   today,
   nextPaycheck = null,
+  focus = "debt_payoff",
+  netWorth = null,
 }: {
   view: BudgetViewData;
   pretty: string;
@@ -68,7 +73,11 @@ export function BudgetView({
   today?: string;
   /** Date of the next scheduled payday on the projection horizon, if any. */
   nextPaycheck?: string | null;
+  /** The app-wide focus: net_worth swaps the payoff framing for the net-worth headline. */
+  focus?: FinancialFocus;
+  netWorth?: NetWorthSummary | null;
 }) {
+  const nw = focus === "net_worth";
   const router = useRouter();
   const [pending, start] = useTransition();
   const [err, setErr] = useState<string | null>(null);
@@ -134,6 +143,9 @@ export function BudgetView({
   const spendLines = lines.filter((l) => l.kind === "category");
   const savingsLines = lines.filter((l) => l.kind === "savings");
   const target = debtLines.find((l) => l.isTarget) ?? null;
+  // The line that absorbs the leftover: the target debt, or net-worth mode's Invest line.
+  const sink = lines.find((l) => l.isTarget) ?? null;
+  const etaOf = new Map((netWorth?.goals ?? []).map((g) => [g.goalId, g]));
   const rebalanceOwe = round2(debtLines.reduce((t, l) => t + (l.standing?.toCover ?? 0), 0));
   const isSink = (l: BudgetLineRow) => view.autoRebalance && l.isTarget;
 
@@ -202,7 +214,9 @@ export function BudgetView({
         ? {
             message: `${open[0].label} is open.`,
             detail:
-              view.autoRebalance && target ? `Changes flow to ${target.label}'s payment. Open a second envelope to trade between them.` : "Changes move Unallocated. Open a second envelope to trade between them.",
+              view.autoRebalance && sink
+                ? `Changes flow to ${sink.kind === "debt" ? `${sink.label}'s payment` : sink.label}. Open a second envelope to trade between them.`
+                : "Changes move Unallocated. Open a second envelope to trade between them.",
           }
         : { message: `${open.map((l) => l.label).join(" ↔ ")}`, detail: note ?? `What you add to one comes out of the other${open.length > 2 ? "s, in proportion" : ""}.` };
 
@@ -228,124 +242,9 @@ export function BudgetView({
     </>
   );
 
-  return (
-    <div className="space-y-8 pb-24">
-      <PageHeader
-        eyebrow={pretty}
-        title="Budget"
-        actions={
-          <>
-            {nav}
-            {frozen ? null : open.length > 0 ? (
-              <Button icon="check" onClick={lockAll} disabled={pending}>
-                Done
-              </Button>
-            ) : (
-              <Button variant="secondary" icon="sliders-horizontal" onClick={adjustAll} disabled={pending || spendLines.length === 0} title="Open every everyday envelope so they trade with each other">
-                Adjust
-              </Button>
-            )}
-          </>
-        }
-      />
-
-      {outcome && <MonthOutcome budgetId={view.id} pretty={pretty} outcome={outcome} finalizedAt={view.finalizedAt} />}
-
-      {/* ---- The month at a glance ---- */}
-      <Card>
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <IncomeTile
-            value={income}
-            sub={
-              <>
-                <Money value={view.actualIncome} kind="neutral" /> landed so far
-                {nextPaycheck && <> · next paycheck {shortDate(nextPaycheck)}</>}
-              </>
-            }
-            onCommit={(v) => run(() => updateBudget(view.id, { plannedIncome: v }))}
-            readOnly={frozen}
-          />
-          <div className="grid gap-2.5 justify-items-start sm:justify-items-end min-w-0">
-            {debtLines.length > 0 && (
-              <Segmented<Mode>
-                label="Debt strategy"
-                value={mode}
-                onChange={frozen ? undefined : setMode}
-                options={[
-                  { value: "snowball", label: "Snowball" },
-                  { value: "avalanche", label: "Avalanche" },
-                  { value: "manual", label: "Manual" },
-                ]}
-              />
-            )}
-            <Switch
-              label={`Auto-rebalance extra to ${target ? target.label : "the target"}`}
-              checked={view.autoRebalance}
-              disabled={pending || !target || frozen}
-              onChange={(e) => run(() => updateBudget(view.id, { autoRebalance: e.target.checked }))}
-            />
-          </div>
-        </div>
-        <FlowBar
-          className="mt-5"
-          total={income ?? plannedTotal}
-          segments={[
-            { label: "Debt minimums", value: minimums, color: COLORS.debt },
-            { label: "Extra to debt", value: extra, color: COLORS.extra },
-            { label: "Everyday", value: spendPlanned, color: COLORS.spend },
-            { label: "Savings", value: savingsPlanned, color: COLORS.savings },
-            ...(free != null && free > 0.5 ? [{ label: "Unallocated", value: free, color: COLORS.free, muted: true }] : []),
-            ...(free != null && free < -0.5 ? [{ label: "Over income", value: -free, color: COLORS.over }] : []),
-          ]}
-        />
-        <ExcessLine excess={excess} finished={finished} />
-      </Card>
-
-      <div className="mp-grid mp-grid--keep2" style={{ "--cols": 4 } as React.CSSProperties}>
-        <Card>
-          <StatTile
-            size="sm"
-            label="Spent so far"
-            value={spent}
-            kind={spent > debtPlanned + spendPlanned ? "over" : "neutral"}
-            sub={
-              <>
-                of <Money value={debtPlanned + spendPlanned} kind="neutral" whole /> planned
-              </>
-            }
-          />
-        </Card>
-        <Card>
-          <StatTile size="sm" label="Left to spend" value={Math.max(0, spendPlanned - spendActual)} sub="everyday envelopes" />
-        </Card>
-        <Card>
-          <StatTile size="sm" label="Extra to debt" value={extra} kind="owed" sub={target ? `→ ${target.label}` : "no target"} />
-        </Card>
-        <Card>
-          <StatTile
-            size="sm"
-            label="Cash by month end"
-            value={projectedEndCash != null ? projectedEndCash : "—"}
-            kind="plan"
-            sub={
-              cashProjected != null ? (
-                <>
-                  <Money value={cashProjected} kind={cashProjected >= savingsPlanned ? "income" : "over"} sign="always" /> vs month start
-                  {savingsPlanned > 0 && (cashProjected >= savingsPlanned ? " · savings on track" : " · short of savings")}
-                </>
-              ) : (
-                "record a balance to project"
-              )
-            }
-          />
-        </Card>
-      </div>
-
-      {cashWidget}
-
-      {/* ---- Debts ---- */}
+  const debtGroup = (
       <Group
-        title="Debts"
+        title={nw ? "Debts at their minimum" : "Debts"}
         total={debtPlanned}
         note={
           rebalanceOwe > 0 || view.unassignedDebtPayments > 0 ? (
@@ -461,7 +360,7 @@ export function BudgetView({
               control={
                 <div className="space-y-3">
                   {controlFor(l, min, Math.max(500, Math.ceil(Math.max(l.planned * 1.5, l.balance ?? 0) / 50) * 50), COLORS.debt, min > 0 ? (attempted) => belowDebtMinimum(l, min, attempted) : undefined)}
-                  {!l.isTarget && !parked && (
+                  {!nw && !l.isTarget && !parked && (
                     <Button
                       size="sm"
                       variant="soft"
@@ -485,8 +384,8 @@ export function BudgetView({
         })}
         {!frozen && <AddEnvelope kind="debt" view={view} categories={categories} pending={pending} run={run} />}
       </Group>
-
-      {/* ---- Everyday ---- */}
+  );
+  const everydayGroup = (
       <Group
         title="Everyday"
         total={spendPlanned}
@@ -516,10 +415,58 @@ export function BudgetView({
         ))}
         {!frozen && <AddEnvelope kind="category" view={view} categories={categories} pending={pending} run={run} />}
       </Group>
-
-      {/* ---- Savings ---- */}
-      <Group title="Savings" total={savingsPlanned} sub="money you intend to keep">
-        {savingsLines.map((l) => (
+  );
+  const savingsGroup = (
+      <Group
+        title={nw ? "Savings & investing" : "Savings"}
+        total={savingsPlanned}
+        sub={nw ? "filled in order: goals first, Invest takes the rest" : "money you intend to keep"}
+      >
+        {savingsLines.map((l) => {
+          // A goal line is measured by what was logged to the goal this month; the rest keep the
+          // cash-growth check (did cash on hand actually grow by this much?).
+          const g = l.goalId != null ? etaOf.get(l.goalId) : undefined;
+          if (l.goalId != null || isSink(l))
+            return (
+              <Envelope
+                key={l.id}
+                icon={l.goalId != null ? "piggy-bank" : "trending-up"}
+                title={l.label}
+                subtitle={
+                  g ? (
+                    <>
+                      <Money value={g.funded} kind="neutral" whole /> of <Money value={g.target} kind="neutral" whole />
+                      {g.eta && !g.done && <> · there by {shortMonthLabel(g.eta)}</>}
+                      {g.done && " · funded"}
+                    </>
+                  ) : l.goalId != null ? (
+                    "goal no longer active"
+                  ) : (
+                    "takes whatever the plan leaves"
+                  )
+                }
+                href={l.goalId != null ? "/goals" : null}
+                color={l.color ?? COLORS.savings}
+                tone="save"
+                planned={l.planned}
+                used={l.goalId != null ? l.actual : null}
+                usedLabel="logged to goal"
+                remainingLabel={
+                  l.goalId == null
+                    ? "brokerage, retirement — log transfers to see them here"
+                    : l.planned <= 0 && l.actual <= 0
+                      ? "nothing left over for it this month"
+                      : undefined
+                }
+                open={!l.locked && !isSink(l)}
+                auto={isSink(l)}
+                pending={saving(l)}
+                onToggle={() => toggle(l)}
+                onRemove={frozen ? undefined : () => run(() => deleteBudgetLine(l.id))}
+                control={controlFor(l, 0, Math.max(1000, Math.ceil((l.planned * 2) / 50) * 50), l.color ?? COLORS.savings)}
+              />
+            );
+          return (
           <Envelope
             key={l.id}
             emoji={l.emoji}
@@ -552,12 +499,148 @@ export function BudgetView({
             onRemove={frozen ? undefined : () => run(() => deleteBudgetLine(l.id))}
             control={controlFor(l, 0, Math.max(1000, Math.ceil((l.planned * 2) / 50) * 50), l.color ?? COLORS.savings)}
           />
-        ))}
+          );
+        })}
         {savingsLines.length === 0 && !frozen && <AddEnvelope kind="savings" view={view} categories={categories} pending={pending} run={run} />}
       </Group>
+  );
 
-      {/* ---- Payoff ---- */}
-      {projection && debtLines.length > 0 && <PayoffCallout projection={projection} monthlyBudget={projectionBudget} />}
+  return (
+    <div className="space-y-8 pb-24">
+      <PageHeader
+        eyebrow={pretty}
+        title="Budget"
+        actions={
+          <>
+            {nav}
+            {frozen ? null : open.length > 0 ? (
+              <Button icon="check" onClick={lockAll} disabled={pending}>
+                Done
+              </Button>
+            ) : (
+              <Button variant="secondary" icon="sliders-horizontal" onClick={adjustAll} disabled={pending || spendLines.length === 0} title="Open every everyday envelope so they trade with each other">
+                Adjust
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      {outcome && <MonthOutcome budgetId={view.id} pretty={pretty} outcome={outcome} finalizedAt={view.finalizedAt} />}
+
+      {/* ---- The month at a glance ---- */}
+      <Card>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <IncomeTile
+            value={income}
+            sub={
+              <>
+                <Money value={view.actualIncome} kind="neutral" /> landed so far
+                {nextPaycheck && <> · next paycheck {shortDate(nextPaycheck)}</>}
+              </>
+            }
+            onCommit={(v) => run(() => updateBudget(view.id, { plannedIncome: v }))}
+            readOnly={frozen}
+          />
+          <div className="grid gap-2.5 justify-items-start sm:justify-items-end min-w-0">
+            <FocusSwitch value={focus} disabled={frozen} />
+            {!nw && debtLines.length > 0 && (
+              <Segmented<Mode>
+                label="Debt strategy"
+                value={mode}
+                onChange={frozen ? undefined : setMode}
+                options={[
+                  { value: "snowball", label: "Snowball" },
+                  { value: "avalanche", label: "Avalanche" },
+                  { value: "manual", label: "Manual" },
+                ]}
+              />
+            )}
+            <Switch
+              label={`Auto-rebalance ${sink?.kind === "savings" ? "leftover" : "extra"} to ${sink ? sink.label : "the target"}`}
+              checked={view.autoRebalance}
+              disabled={pending || !sink || frozen}
+              onChange={(e) => run(() => updateBudget(view.id, { autoRebalance: e.target.checked }))}
+            />
+          </div>
+        </div>
+        <FlowBar
+          className="mt-5"
+          total={income ?? plannedTotal}
+          segments={[
+            { label: "Debt minimums", value: minimums, color: COLORS.debt },
+            { label: "Extra to debt", value: extra, color: COLORS.extra },
+            { label: "Everyday", value: spendPlanned, color: COLORS.spend },
+            { label: "Savings", value: savingsPlanned, color: COLORS.savings },
+            ...(free != null && free > 0.5 ? [{ label: "Unallocated", value: free, color: COLORS.free, muted: true }] : []),
+            ...(free != null && free < -0.5 ? [{ label: "Over income", value: -free, color: COLORS.over }] : []),
+          ]}
+        />
+        <ExcessLine excess={excess} finished={finished} nw={nw} />
+      </Card>
+
+      {nw && netWorth ? (
+        <NetWorthTiles stats={netWorth} projectedEndCash={projectedEndCash} cashProjected={cashProjected} />
+      ) : (
+      <div className="mp-grid mp-grid--keep2" style={{ "--cols": 4 } as React.CSSProperties}>
+        <Card>
+          <StatTile
+            size="sm"
+            label="Spent so far"
+            value={spent}
+            kind={spent > debtPlanned + spendPlanned ? "over" : "neutral"}
+            sub={
+              <>
+                of <Money value={debtPlanned + spendPlanned} kind="neutral" whole /> planned
+              </>
+            }
+          />
+        </Card>
+        <Card>
+          <StatTile size="sm" label="Left to spend" value={Math.max(0, spendPlanned - spendActual)} sub="everyday envelopes" />
+        </Card>
+        <Card>
+          <StatTile size="sm" label="Extra to debt" value={extra} kind="owed" sub={target ? `→ ${target.label}` : "no target"} />
+        </Card>
+        <Card>
+          <StatTile
+            size="sm"
+            label="Cash by month end"
+            value={projectedEndCash != null ? projectedEndCash : "—"}
+            kind="plan"
+            sub={
+              cashProjected != null ? (
+                <>
+                  <Money value={cashProjected} kind={cashProjected >= savingsPlanned ? "income" : "over"} sign="always" /> vs month start
+                  {savingsPlanned > 0 && (cashProjected >= savingsPlanned ? " · savings on track" : " · short of savings")}
+                </>
+              ) : (
+                "record a balance to project"
+              )
+            }
+          />
+        </Card>
+      </div>
+      )}
+
+      {cashWidget}
+
+      {!nw && debtGroup}
+
+      {/* ---- Everyday ---- */}
+      {everydayGroup}
+
+      {/* ---- Savings ---- */}
+      {savingsGroup}
+
+      {nw && debtGroup}
+
+      {/* ---- Where it leads ---- */}
+      {nw && netWorth ? (
+        <NetWorthCallout stats={netWorth} sink={sink ? { label: sink.label, kind: sink.kind } : null} />
+      ) : (
+        projection && debtLines.length > 0 && <PayoffCallout projection={projection} monthlyBudget={projectionBudget} />
+      )}
 
       {err && <Notice tone="danger">{err}</Notice>}
 
@@ -759,7 +842,7 @@ function CardBehind({ standing: s }: { standing: NonNullable<BudgetLineRow["stan
  * rule and its caveats are in server/lib/budget.ts `budgetExcess`. Always says something, so "no
  * excess" is a statement and not an absence.
  */
-function ExcessLine({ excess: x, finished }: { excess: ReturnType<typeof budgetExcess>; finished: boolean }) {
+function ExcessLine({ excess: x, finished, nw }: { excess: ReturnType<typeof budgetExcess>; finished: boolean; nw: boolean }) {
   if (x.excess == null) return null;
   const ends = finished ? "ended" : "is on track to end";
   const sources = [
@@ -785,7 +868,7 @@ function ExcessLine({ excess: x, finished }: { excess: ReturnType<typeof budgetE
           <span className="text-fg-3">
             {" "}
             — the month {ends} with this much more cash than the plan accounts for
-            {sources.length > 0 && <> · {sources.flatMap((el, i) => (i ? [" · ", el] : [el]))}</>}. Give it a job: extra to debt or a savings line.
+            {sources.length > 0 && <> · {sources.flatMap((el, i) => (i ? [" · ", el] : [el]))}</>}. Give it a job: {nw ? "a goal or Invest" : "extra to debt or a savings line"}.
           </span>
         </p>
       </div>

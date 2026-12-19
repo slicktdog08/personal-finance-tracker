@@ -153,12 +153,15 @@ export const CATEGORY_DEFAULTS: { name: string; color: string; emoji?: string }[
 
 // ---- Savings goals ----------------------------------------------------------------------
 // Stored as VARCHAR on savings_goals so new kinds/states can be added here without a migration.
-export const GOAL_TYPES = ["savings", "purchase", "debt_payoff", "custom"] as const;
+// `emergency_fund` sizes itself: its target is `target_months` × trailing monthly spending,
+// recomputed each month (target_amount holds the last computed figure). See net-worth-focus.md.
+export const GOAL_TYPES = ["savings", "emergency_fund", "purchase", "debt_payoff", "custom"] as const;
 export type GoalType = (typeof GOAL_TYPES)[number];
 
 // Display metadata per goal type (label + default emoji/color used when the user hasn't picked one).
 export const GOAL_TYPE_META: Record<GoalType, { label: string; emoji: string; color: string }> = {
   savings: { label: "Savings", emoji: "🐖", color: "#10b981" },
+  emergency_fund: { label: "Emergency fund", emoji: "🛟", color: "#0ea5e9" },
   purchase: { label: "Future purchase", emoji: "🛒", color: "#3b82f6" },
   debt_payoff: { label: "Debt payoff", emoji: "💳", color: "#f97316" },
   custom: { label: "Custom", emoji: "🎯", color: "#8b5cf6" },
@@ -263,7 +266,7 @@ export const ASSET_KIND_META: Record<AssetKind, { label: string; icon: "car" | "
 // ---- Budgets ------------------------------------------------------------------------------
 // A budget "mode" is the generator that fills in the month's plan. Stored as VARCHAR on
 // budgets.mode so a new mode is a new entry here, no migration. See planning/features/budget.md.
-export const BUDGET_MODES = ["debt_snowball", "carry_forward", "manual"] as const;
+export const BUDGET_MODES = ["debt_snowball", "net_worth", "carry_forward", "manual"] as const;
 export type BudgetMode = (typeof BUDGET_MODES)[number];
 
 export const BUDGET_MODE_META: Record<
@@ -276,6 +279,12 @@ export const BUDGET_MODE_META: Record<
       "Minimums on every debt, your usual spending on everything else, and whatever's left piles onto one debt until it's gone — then rolls to the next.",
     emoji: "⛄",
   },
+  net_worth: {
+    label: "Grow net worth",
+    blurb:
+      "Your usual spending, cards paid in full, loans at their minimum — and whatever's left fills your emergency fund, then your goals, then investing.",
+    emoji: "📈",
+  },
   carry_forward: {
     label: "Copy last month",
     blurb: "Start from the previous month's plan — same lines, same amounts, same target — then adjust.",
@@ -287,6 +296,20 @@ export const BUDGET_MODE_META: Record<
     emoji: "📝",
   },
 };
+
+// The app-wide focus: what the budget, the dashboard and the advisor treat as the point of the
+// month. `debt_payoff` races high-interest debt (snowball/avalanche); `net_worth` keeps debt at its
+// minimum and sweeps the leftover into savings destinations. Stored in app_settings
+// (`financial_focus`), so switching is one write and changes every surface together.
+export const FINANCIAL_FOCUSES = ["debt_payoff", "net_worth"] as const;
+export type FinancialFocus = (typeof FINANCIAL_FOCUSES)[number];
+export const FINANCIAL_FOCUS_META: Record<FinancialFocus, { label: string; blurb: string; mode: BudgetMode }> = {
+  debt_payoff: { label: "Pay off debt", blurb: "Leftover money goes to high-interest debt until it's gone.", mode: "debt_snowball" },
+  net_worth: { label: "Grow net worth", blurb: "Debt stays at its minimum; leftover money goes to savings and investing.", mode: "net_worth" },
+};
+
+// Emergency fund size when the owner hasn't picked one: months of trailing spending.
+export const DEFAULT_EMERGENCY_MONTHS = 3;
 
 // How the snowball orders debts. "snowball" is the classic smallest-balance-first (quick wins);
 // "avalanche" is highest-APR-first (least interest). Same machinery, different sort key.

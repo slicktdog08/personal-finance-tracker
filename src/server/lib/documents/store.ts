@@ -101,11 +101,14 @@ async function existingBySha(sha256: string): Promise<DocumentRow | undefined> {
 }
 
 // A pending document re-stored as "stored" (a manual upload of a file a preview is holding)
-// becomes permanent; a stored one never goes back to pending.
+// becomes permanent; a stored one never goes back to pending. Re-read while still pending, its
+// day starts over, so the sweep can't take it from under the preview that just opened.
 async function promote(row: DocumentRow, status: "pending" | "stored"): Promise<void> {
-  if (row.status === "pending" && status === "stored") {
-    await db.update(documents).set({ status: "stored" }).where(eq(documents.id, row.id));
-  }
+  if (row.status !== "pending") return;
+  await db
+    .update(documents)
+    .set(status === "stored" ? { status: "stored" } : { createdAt: sql`CURRENT_TIMESTAMP` })
+    .where(eq(documents.id, row.id));
 }
 
 export async function getDocument(id: number): Promise<DocumentRow | undefined> {

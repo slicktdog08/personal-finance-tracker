@@ -6,6 +6,8 @@ import { eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { GOAL_TYPE_META, type GoalType } from "@/constants/enums";
 import { requireSession } from "@/server/auth/session";
+import { getTrailingMonthlySpend } from "@/server/queries";
+import { round2 } from "@/server/lib/budget";
 
 // Goals surface on their own page and on the dashboard — refresh both on every write.
 function revalidateGoals() {
@@ -17,6 +19,8 @@ export async function createGoal(input: {
   name: string;
   goalType: string;
   targetAmount: number;
+  /** Emergency fund only: months of spending to hold. The amount is then derived from it. */
+  targetMonths?: number | null;
   targetDate?: string | null;
   fundingAccountId?: number | null;
   color?: string | null;
@@ -26,9 +30,11 @@ export async function createGoal(input: {
   await requireSession();
   const name = input.name.trim();
   if (!name) return { ok: false, error: "Enter a name" };
-  if (!(input.targetAmount > 0)) return { ok: false, error: "Enter a target amount greater than 0" };
-
   const goalType = input.goalType || "savings";
+  const months = goalType === "emergency_fund" && input.targetMonths != null && input.targetMonths > 0 ? input.targetMonths : null;
+  // A months-sized fund stores today's figure as its amount (the fallback when spending is unknown).
+  const targetAmount = months != null ? round2(months * (await getTrailingMonthlySpend())) : input.targetAmount;
+  if (months == null && !(targetAmount > 0)) return { ok: false, error: "Enter a target amount greater than 0" };
   const meta = GOAL_TYPE_META[goalType as GoalType];
 
   // Append at the end of the priority order (sort_order drives the shortfall fill).
@@ -39,7 +45,8 @@ export async function createGoal(input: {
   await db.insert(savingsGoals).values({
     name,
     goalType,
-    targetAmount: String(input.targetAmount),
+    targetAmount: String(targetAmount),
+    targetMonths: months != null ? String(months) : null,
     targetDate: input.targetDate || null,
     fundingAccountId: input.fundingAccountId ?? null,
     color: input.color || meta?.color || "#3b82f6",
@@ -57,6 +64,7 @@ export async function updateGoal(
     name?: string;
     goalType?: string;
     targetAmount?: number;
+    targetMonths?: number | null;
     targetDate?: string | null;
     fundingAccountId?: number | null;
     color?: string;
@@ -70,6 +78,7 @@ export async function updateGoal(
   if (patch.name !== undefined) set.name = patch.name.trim();
   if (patch.goalType !== undefined) set.goalType = patch.goalType;
   if (patch.targetAmount !== undefined) set.targetAmount = String(patch.targetAmount);
+  if (patch.targetMonths !== undefined) set.targetMonths = patch.targetMonths != null && patch.targetMonths > 0 ? String(patch.targetMonths) : null;
   if (patch.targetDate !== undefined) set.targetDate = patch.targetDate || null;
   if (patch.fundingAccountId !== undefined) set.fundingAccountId = patch.fundingAccountId;
   if (patch.color !== undefined) set.color = patch.color;

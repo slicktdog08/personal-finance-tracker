@@ -205,7 +205,7 @@ export function registerWriteTools(server: McpServer) {
     {
       title: "Set debt payoff target",
       description:
-        "Make one debt line the budget's target — the debt that receives every dollar beyond the minimums (the snowball/avalanche focus). Only a `kind: \"debt\"` line qualifies. Ask the user before calling.",
+        "Make one line the budget's target — the line that absorbs the leftover: a debt under the debt_payoff focus (the snowball/avalanche focus), or the open-ended savings line (Invest) under net_worth. Ask the user before calling.",
       inputSchema: z.object({
         period: z.string().regex(/^\d{4}-\d{1,2}$/).describe("Budget month YYYY-MM."),
         lineId: z.number().int(),

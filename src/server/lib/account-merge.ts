@@ -6,6 +6,8 @@ import {
   accountBalances,
   budgetLines,
   categoryMappings,
+  documents,
+  documentStatements,
   importBatches,
   investmentPositions,
   investmentTrades,
@@ -13,7 +15,7 @@ import {
   syncAccounts,
   transactions,
 } from "@/server/db/schema";
-import { count, eq, inArray, type SQL } from "drizzle-orm";
+import { and, count, eq, inArray, type SQL } from "drizzle-orm";
 import type { MySqlTable } from "drizzle-orm/mysql-core";
 
 // Folding one account into another: a reissued card (new last four, same account) shows up as
@@ -225,6 +227,19 @@ export async function mergeAccounts(fromId: number, intoId: number): Promise<Mer
       await tx.update(transactions).set({ accountId: intoId }).where(eq(transactions.accountId, fromId));
       await tx.update(accountBalances).set({ accountId: intoId }).where(eq(accountBalances.accountId, fromId));
       await tx.update(importBatches).set({ accountId: intoId }).where(eq(importBatches.accountId, fromId));
+      // Stored statements cascade-delete their account link, so they move too. A PDF that covers
+      // both accounts already has a link to the kept one (unique per document + account).
+      const keptDocs = await tx
+        .select({ id: documentStatements.documentId })
+        .from(documentStatements)
+        .where(eq(documentStatements.accountId, intoId));
+      if (keptDocs.length) {
+        await tx
+          .delete(documentStatements)
+          .where(and(eq(documentStatements.accountId, fromId), inArray(documentStatements.documentId, keptDocs.map((d) => d.id))));
+      }
+      await tx.update(documentStatements).set({ accountId: intoId }).where(eq(documentStatements.accountId, fromId));
+      await tx.update(documents).set({ accountId: intoId }).where(eq(documents.accountId, fromId));
       await tx.update(investmentTrades).set({ accountId: intoId }).where(eq(investmentTrades.accountId, fromId));
       await tx.update(investmentPositions).set({ accountId: intoId }).where(eq(investmentPositions.accountId, fromId));
       await tx.update(savingsGoals).set({ fundingAccountId: intoId }).where(eq(savingsGoals.fundingAccountId, fromId));

@@ -10,6 +10,8 @@ import { SafeToSpend } from "@/components/dashboard/SafeToSpend";
 import { ComingUp, type ComingUpMeta } from "@/components/dashboard/ComingUp";
 import { AttentionStrip, type AttentionItem } from "@/components/dashboard/AttentionStrip";
 import { DebtPayoff } from "@/components/dashboard/DebtPayoff";
+import { NetWorthGrowth } from "@/components/dashboard/NetWorthGrowth";
+import { getFinancialFocus } from "@/server/focus";
 import { CardRebalance } from "@/components/dashboard/CardRebalance";
 import { NetWorth } from "@/components/dashboard/NetWorth";
 import { BudgetCard } from "@/components/dashboard/BudgetCard";
@@ -51,6 +53,7 @@ import {
   getGoalsWithProgress,
   getPaySchedule,
   getBudgetView,
+  getNetWorthSummary,
   getCashProjection,
   getDailyCashOnHand,
   getDashboardLayout,
@@ -169,6 +172,7 @@ export default async function DashboardPage({
     investAccounts,
     holdings,
     lastMonthBudget,
+    focus,
   ] = await Promise.all([
     getInstances(selected.id),
     getCategorySpend(selected.label),
@@ -202,7 +206,10 @@ export default async function DashboardPage({
     isCurrentMonth ? getInvestmentHoldings() : Promise.resolve([]),
     // Is last month still open? Closing it out freezes the plan and writes the outcome report.
     isCurrentMonth ? getBudgetCloseState(windowStartLabel(selected.label, 2)) : Promise.resolve(null),
+    getFinancialFocus(),
   ]);
+  // The net-worth focus replaces the payoff widget (same layout slot) with savings + runway.
+  const netWorthStats = focus === "net_worth" && budget ? await getNetWorthSummary(budget) : null;
   // The last six months up to the one viewed, for the category small multiples. The viewed month's
   // spend is already in hand; the rest come back from one grouped query.
   const trendLabels = periods
@@ -224,6 +231,9 @@ export default async function DashboardPage({
   // Credit cards and loans are both liability accounts — split by type so each is counted once.
   const creditAccounts = liabilities.filter((a) => a.accountType === "Credit");
   const loanAccounts = liabilities.filter((a) => a.accountType === "Loan");
+  // Archived (inactive) cards and loans still count toward totals, but don't keep a widget alive
+  // or pad the "N loans" caption on their own.
+  const openLoanCount = loanAccounts.filter((a) => a.active).length;
 
   // ---- Cash on hand (as of end of selected month) ----
   // Every cash-type account, the wallet included — getCashOnHand already returns exactly those
@@ -299,6 +309,20 @@ export default async function DashboardPage({
     ? cardRebalanceFrom(creditAccounts, liabilityStart, pendingTxns, rebalancePlans(budget?.lines ?? []))
     : null;
   const rebalanceOwe = rebalance?.owe ?? 0;
+
+  // ---- Pending on checking (current month only): charges the bank hasn't posted yet ----
+  // Checking balances are posted balances, so a pending debit is money already spoken for. Net of
+  // pending deposits. A pending card payment from checking is counted here and has already been
+  // taken off the card's rebalance (pendingPayments), so stacking the two counts it once.
+  const checkingIds = new Set(cashAccounts.filter((a) => a.accountType === "Checking").map((a) => a.id));
+  const checkingPendingTxns = isCurrentMonth
+    ? pendingTxns.filter((t) => t.accountId != null && checkingIds.has(t.accountId))
+    : [];
+  const checkingPending =
+    Math.round(
+      checkingPendingTxns.reduce((s, t) => s + (toNum(t.amount) ?? 0) * (t.direction === "Credit" ? -1 : 1), 0) * 100,
+    ) / 100;
+  const hasCheckingPending = checkingPendingTxns.length > 0;
 
   // ---- Loans (as of end of selected month): balance owed + interest + min payment ----
   let debtOwed = 0;
@@ -734,8 +758,16 @@ export default async function DashboardPage({
       </Card>,
     );
 
-  // 3 · Is it going down? Debt, the month's budget, net worth.
-  if (hotNow > 0 || allDebtNow > 0)
+  // 3 · Is it going down (debt) — or up (net worth)? Then the month's budget.
+  if (focus === "net_worth")
+    add(
+      "debt-payoff",
+      "Net worth growth",
+      <Card title="Net worth growth" action={<CardLink href={`/budget?period=${selected.label}`}>Budget</CardLink>}>
+        <NetWorthGrowth stats={netWorthStats} periodLabel={selected.label} />
+      </Card>,
+    );
+  else if (hotNow > 0 || allDebtNow > 0)
     add(
       "debt-payoff",
       "Debt payoff",
@@ -854,6 +886,17 @@ export default async function DashboardPage({
           </Link>
         )
       }
+      caption2={
+        hasRecordedCash && hasCheckingPending ? (
+          <>
+            <Money value={cashTotal - rebalanceOwe - checkingPending} kind="neutral" whole /> after{" "}
+            {rebalanceOwe > 0 ? "rebalance + " : ""}
+            <Link href="/transactions?pending=1" className="hover:underline">
+              pending checking
+            </Link>
+          </>
+        ) : null
+      }
       stats={
         hasRecordedCash
           ? [
@@ -863,6 +906,8 @@ export default async function DashboardPage({
               // Card charges not yet paid back are cash that's already spoken for — it leaves
               // with the rebalance payment. Pending, in effect.
               ...(rebalanceOwe > 0 ? [{ label: "Card rebalance", value: -rebalanceOwe }] : []),
+              // Checking charges the bank hasn't posted yet (net of pending deposits).
+              ...(hasCheckingPending ? [{ label: "Pending checking", value: -checkingPending }] : []),
             ]
           : []
       }
@@ -871,7 +916,7 @@ export default async function DashboardPage({
       trendHi={trendHi}
     />,
   );
-  if (creditAccounts.length > 0)
+  if (creditAccounts.some((a) => a.active))
     add(
       "credit",
       "Credit cards owed",
@@ -910,7 +955,7 @@ export default async function DashboardPage({
         trendHi={trendHi}
       />,
     );
-  if (loanAccounts.length > 0)
+  if (openLoanCount > 0)
     add(
       "loans",
       "Loans outstanding",
@@ -922,7 +967,7 @@ export default async function DashboardPage({
         caption={
           hasRecordedDebt ? (
             <>
-              {loanAccounts.length} loan{loanAccounts.length === 1 ? "" : "s"}
+              {openLoanCount} loan{openLoanCount === 1 ? "" : "s"}
               {debtAsOf && <> · {dayLabel(debtAsOf)}</>}
             </>
           ) : (
@@ -1206,6 +1251,7 @@ function StandingTile({
   kind,
   value,
   caption,
+  caption2,
   stats,
   trend,
   trendColor,
@@ -1216,6 +1262,8 @@ function StandingTile({
   kind: "neutral" | "owed";
   value: number | null;
   caption: React.ReactNode;
+  /** An optional second caption line under the first. */
+  caption2?: React.ReactNode;
   stats: { label: string; value: number; warn?: boolean }[];
   trend: { label: string; value: number | null }[] | null;
   trendColor: string;
@@ -1223,7 +1271,13 @@ function StandingTile({
 }) {
   return (
     <Card>
-      <StatTile label={label} icon={icon} kind={kind} value={value ?? <span className="text-fg-3">—</span>} sub={<span className="block truncate">{caption}</span>} />
+      <StatTile label={label} icon={icon} kind={kind} value={value ?? <span className="text-fg-3">—</span>} sub={
+          <>
+            <span className="block truncate">{caption}</span>
+            {caption2 && <span className="block truncate">{caption2}</span>}
+          </>
+        }
+      />
       {stats.length > 0 && (
         <dl className="mt-3 hidden sm:flex flex-wrap gap-x-4 gap-y-1">
           {stats.map((s) => (
