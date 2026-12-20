@@ -1,14 +1,14 @@
 import "server-only";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { fail, money0, ok } from "./result";
+import { fail, money, money0, ok } from "./result";
 import { bulkSetCategory } from "@/server/actions/categorize";
 import { bulkSetStatus } from "@/server/actions/bills";
 import { addContribution } from "@/server/actions/goals";
 import { setBudgetTarget, updateBudgetLine } from "@/server/actions/budget";
-import { createTransaction } from "@/server/actions/transactions";
+import { createTransaction, updateTransaction, updateTransactionNotes } from "@/server/actions/transactions";
 import { setTransactionSplits } from "@/server/actions/splits";
-import { addAccountBalance } from "@/server/actions/accounts";
+import { addAccountBalance, createLiabilityAccount, updateAccount } from "@/server/actions/accounts";
 import {
   getAccounts,
   getBudgetView,
@@ -18,10 +18,11 @@ import {
   getTransactionsPage,
 } from "@/server/queries";
 import { db } from "@/server/db";
-import { billInstances, budgetLines, transactions } from "@/server/db/schema";
+import { accounts, billInstances, budgetLines, transactions } from "@/server/db/schema";
 import { eq, inArray } from "drizzle-orm";
 import { todayIso } from "@/server/lib/pay-schedule";
 import { toNum } from "@/server/lib/money";
+import { ACCOUNT_TYPES, LIABILITY_ACCOUNT_TYPES } from "@/constants/enums";
 import { getAdvisorProfile, saveAdvisorProfile } from "./advisor-context";
 
 // Every write here is additive or a status/label flip the UI can undo. Deletes, imports,
@@ -324,6 +325,220 @@ export function registerWriteTools(server: McpServer) {
         apr: apr ?? null,
         minPayment: minPayment ?? null,
       });
+    },
+  );
+  server.registerTool(
+    "update_transaction",
+    {
+      title: "Edit a transaction",
+      description:
+        "Edit one transaction in place: its note, description, date, amount, direction or account. Pass only the fields to change; everything else is kept. `notes: null` (or an empty string) clears the note. Category changes go through `set_transaction_category`, splits through `split_transaction`. `pending` is ignored for bank-synced rows (the bank owns it). Returns before → after. Ask the user before calling.",
+      inputSchema: z.object({
+        transactionId: z.number().int(),
+        notes: z.string().max(1000).nullable().optional(),
+        description: z.string().min(1).max(512).optional(),
+        date: isoDate.optional(),
+        amount: z.number().positive().optional().describe("Magnitude in dollars; sign comes from `direction`."),
+        direction: z.enum(["Debit", "Credit"]).optional(),
+        accountNumber: z.string().nullable().optional().describe("Masked number from `list_accounts`; null detaches the account."),
+        pending: z.boolean().optional(),
+      }),
+      annotations: { ...WRITE, idempotentHint: true },
+    },
+    async ({ transactionId, ...patch }) => {
+      const [before] = await db
+        .select({
+          id: transactions.id,
+          txnDate: transactions.txnDate,
+          description: transactions.description,
+          amount: transactions.amount,
+          direction: transactions.direction,
+          category: transactions.category,
+          notes: transactions.notes,
+          pending: transactions.pending,
+          externalId: transactions.externalId,
+          accountNumber: accounts.accountNumber,
+        })
+        .from(transactions)
+        .leftJoin(accounts, eq(accounts.id, transactions.accountId))
+        .where(eq(transactions.id, transactionId))
+        .limit(1);
+      if (!before) return fail(`No transaction with id ${transactionId}.`);
+
+      const changes = Object.entries(patch).filter(([, v]) => v !== undefined);
+      if (!changes.length)
+        return fail("Nothing to change: pass at least one of notes, description, date, amount, direction, accountNumber, pending.");
+      if (patch.accountNumber) {
+        const all = await getAccounts();
+        if (!all.some((a) => a.accountNumber === patch.accountNumber))
+          return fail(`No account with number "${patch.accountNumber}".`, { known: all.map((a) => ({ accountNumber: a.accountNumber, label: a.label })) });
+      }
+
+      const snapshot = (r: typeof before) => ({
+        date: r.txnDate,
+        description: r.description,
+        amount: money0(r.amount),
+        direction: r.direction,
+        account: r.accountNumber ?? null,
+        notes: r.notes ?? null,
+        pending: r.pending,
+      });
+
+      if (changes.length === 1 && patch.notes !== undefined) {
+        // A note alone: the light path the table uses, no re-hash or reconcile.
+        await updateTransactionNotes(transactionId, patch.notes, "/transactions");
+      } else {
+        const res = await updateTransaction(
+          transactionId,
+          {
+            txnDate: patch.date ?? String(before.txnDate),
+            description: patch.description ?? before.description,
+            amount: patch.amount ?? toNum(before.amount) ?? 0,
+            direction: patch.direction ?? before.direction ?? "Debit",
+            accountNumber: patch.accountNumber !== undefined ? patch.accountNumber : before.accountNumber,
+            category: before.category,
+            // updateTransaction clears the note when it's omitted, so always send it back.
+            notes: patch.notes !== undefined ? patch.notes : before.notes,
+            ...(patch.pending !== undefined ? { pending: patch.pending } : {}),
+          },
+          "/transactions",
+        );
+        if (!res.ok) return fail(res.error);
+      }
+
+      const [after] = await db
+        .select({
+          id: transactions.id,
+          txnDate: transactions.txnDate,
+          description: transactions.description,
+          amount: transactions.amount,
+          direction: transactions.direction,
+          category: transactions.category,
+          notes: transactions.notes,
+          pending: transactions.pending,
+          externalId: transactions.externalId,
+          accountNumber: accounts.accountNumber,
+        })
+        .from(transactions)
+        .leftJoin(accounts, eq(accounts.id, transactions.accountId))
+        .where(eq(transactions.id, transactionId))
+        .limit(1);
+      return ok({
+        transactionId,
+        before: snapshot(before),
+        after: after ? snapshot(after) : null,
+        ...(patch.pending !== undefined && before.externalId ? { note: "Bank-synced row: the pending flag was left to the bank." } : {}),
+      });
+    },
+  );
+
+  server.registerTool(
+    "create_debt_account",
+    {
+      title: "Add a debt (credit card or loan)",
+      description:
+        "Create a new liability account — a credit card or loan you want tracked on /debts, in net worth and in payoff plans. Optionally record its opening balance snapshot (amount OWED) with APR, minimum payment and credit limit in the same call. A bill with the exact same name that isn't tied to another account is linked automatically, so its payments attribute to this debt. Refuses a name an existing liability already uses — edit that one with `update_account` / `record_account_balance` instead. Ask the user before calling.",
+      inputSchema: z.object({
+        name: z.string().min(1).max(64).describe("Display name, e.g. 'Card A' or 'Car loan'."),
+        type: z.enum(["Credit", "Loan"]),
+        institution: z.string().max(64).optional(),
+        balance: z.number().min(0).optional().describe("Current amount owed. Omit to add the account without a balance yet."),
+        asOf: isoDate.optional().describe("Date of the opening balance. Defaults to today."),
+        apr: z.number().min(0).max(100).optional().describe("Percent, e.g. 29.99."),
+        minPayment: z.number().min(0).optional(),
+        creditLimit: z.number().min(0).optional().describe("Credit cards only."),
+        originalPrincipal: z.number().min(0).optional().describe("Starting loan balance, for payoff progress."),
+        openedOn: isoDate.optional(),
+        notes: z.string().max(1000).optional(),
+      }),
+      annotations: WRITE,
+    },
+    async (input) => {
+      const name = input.name.trim();
+      const existing = (await getAccounts()).filter((a) => LIABILITY_ACCOUNT_TYPES.includes(a.accountType ?? ""));
+      const clash = existing.find((a) => (a.label ?? "").toLowerCase() === name.toLowerCase());
+      if (clash)
+        return fail(`A ${clash.accountType} account named "${clash.label}" already exists (id ${clash.id}${clash.active ? "" : ", archived"}).`, {
+          existing: existing.map((a) => ({ accountId: a.id, label: a.label, type: a.accountType, active: a.active })),
+        });
+      if (input.balance === undefined && (input.apr !== undefined || input.minPayment !== undefined || input.creditLimit !== undefined))
+        return fail("APR, minimum payment and credit limit are recorded on a balance snapshot: pass `balance` too.");
+
+      const res = await createLiabilityAccount(name, input.type);
+      if (!res.ok || res.id == null) return fail(res.error ?? "Couldn't create the account.");
+      const id = res.id;
+
+      if (input.institution || input.originalPrincipal !== undefined || input.openedOn || input.notes) {
+        await updateAccount(id, {
+          institution: input.institution ?? undefined,
+          originalPrincipal: input.originalPrincipal,
+          openedOn: input.openedOn,
+          notes: input.notes,
+        });
+      }
+      const asOf = input.asOf ?? todayIso();
+      if (input.balance !== undefined) {
+        await addAccountBalance(id, input.balance, asOf, "Opening balance", input.creditLimit ?? null, input.apr ?? null, input.minPayment ?? null);
+      }
+
+      const [row] = await db.select().from(accounts).where(eq(accounts.id, id)).limit(1);
+      return ok({
+        created: true,
+        accountId: id,
+        accountNumber: row?.accountNumber ?? null,
+        label: name,
+        type: input.type,
+        institution: row?.institution ?? null,
+        linkedBillId: row?.billId ?? null,
+        openingBalance:
+          input.balance !== undefined
+            ? { balance: money0(input.balance), asOf, apr: input.apr ?? null, minPayment: input.minPayment ?? null, creditLimit: input.creditLimit ?? null }
+            : null,
+        hint: input.balance === undefined ? "No balance yet — add one with record_account_balance." : undefined,
+      });
+    },
+  );
+
+  server.registerTool(
+    "update_account",
+    {
+      title: "Edit an account",
+      description:
+        "Edit an account's details: label, institution, type, and for debts the original principal, opened date and notes. `active: false` archives it (paid off or closed — kept for history, hidden from current totals); `active: true` restores it. Pass only the fields to change; null clears a field. Balances, APR, minimums and limits are dated snapshots — use `record_account_balance` for those. Ask the user before calling.",
+      inputSchema: z.object({
+        accountId: z.number().int(),
+        label: z.string().max(64).nullable().optional(),
+        institution: z.string().max(64).nullable().optional(),
+        type: z.enum(ACCOUNT_TYPES).optional(),
+        originalPrincipal: z.number().min(0).nullable().optional(),
+        openedOn: isoDate.nullable().optional(),
+        notes: z.string().max(1000).nullable().optional(),
+        active: z.boolean().optional(),
+      }),
+      annotations: { ...WRITE, idempotentHint: true },
+    },
+    async ({ accountId, type, ...rest }) => {
+      const read = async () => (await db.select().from(accounts).where(eq(accounts.id, accountId)).limit(1))[0];
+      const before = await read();
+      if (!before) {
+        const all = await getAccounts();
+        return fail(`No account with id ${accountId}.`, { known: all.map((a) => ({ accountId: a.id, label: a.label, type: a.accountType })) });
+      }
+      const patch = { ...rest, ...(type !== undefined ? { accountType: type } : {}) };
+      if (!Object.values(patch).some((v) => v !== undefined))
+        return fail("Nothing to change: pass at least one of label, institution, type, originalPrincipal, openedOn, notes, active.");
+      await updateAccount(accountId, patch);
+      const after = await read();
+      const view = (a: typeof before) => ({
+        label: a.label,
+        institution: a.institution,
+        type: a.accountType,
+        originalPrincipal: money(a.originalPrincipal),
+        openedOn: a.openedOn,
+        notes: a.notes,
+        active: a.active,
+      });
+      return ok({ accountId, accountNumber: before.accountNumber, before: view(before), after: after ? view(after) : null });
     },
   );
   server.registerTool(
