@@ -53,7 +53,9 @@ export interface AccountRunDetail {
   promoted: number;
   expired: number;
   softDupes: { date: string; amount: number; direction: string; description: string; existingId: number; existingDescription: string }[];
-  balance: { recorded: boolean; value: number | null; field: "available" | "ledger" | null } | null;
+  // `limit`: the credit limit written with the snapshot (credit accounts only; null when the
+  // provider sent none, or null/0, which never replaces a known limit).
+  balance: { recorded: boolean; value: number | null; field: "available" | "ledger" | null; limit?: number | null } | null;
   error: string | null;
   skipped: string | null;
 }
@@ -799,7 +801,10 @@ async function recordBalance(sa: SyncAccount, accountId: number, ctx: RunContext
   const field: "available" | "ledger" = isCash ? (b.available != null ? "available" : "ledger") : b.ledger != null ? "ledger" : "available";
   const value = b[field];
   if (value == null) return { recorded: false, value: null, field: null };
-  if (ctx.dryRun) return { recorded: false, value, field };
+  // Credit limit (liabilities only). Anything but a positive number — missing, null, 0 — is
+  // "no data": it is neither recorded nor allowed to replace the limit already on file.
+  const limit = !isCash && typeof b.limit === "number" && Number.isFinite(b.limit) && b.limit > 0 ? b.limit : null;
+  if (ctx.dryRun) return { recorded: false, value, field, limit };
 
   // A cash account recorded from the ledger means the bank sent no usable available balance
   // (e.g. Capital One's "0.00" placeholder) — say so, or the snapshot reads like a bug.
@@ -810,16 +815,28 @@ async function recordBalance(sa: SyncAccount, accountId: number, ctx: RunContext
     .where(and(eq(accountBalances.accountId, accountId), eq(accountBalances.asOf, ctx.today)))
     .limit(1);
   if (existing) {
-    // Same-day snapshot: refresh the figure, keep APR/min-payment/limit that may have been
-    // entered by hand. Only overwrite the note if it was ours.
+    // Same-day snapshot: refresh the figure, keep APR/min-payment that may have been entered
+    // by hand. The note and limit are only overwritten on a row sync wrote — a hand-entered
+    // limit for today stands until tomorrow's snapshot.
+    const ours = existing.note?.startsWith("Synced from") ?? false;
     await db
       .update(accountBalances)
-      .set({ balance: value.toFixed(2), ...(existing.note?.startsWith("Synced from") ? { note } : {}) })
+      .set({
+        balance: value.toFixed(2),
+        ...(ours ? { note } : {}),
+        ...(ours && limit != null ? { creditLimit: limit.toFixed(2) } : {}),
+      })
       .where(eq(accountBalances.id, existing.id));
   } else {
-    await db.insert(accountBalances).values({ accountId, balance: value.toFixed(2), asOf: ctx.today, note });
+    await db.insert(accountBalances).values({
+      accountId,
+      balance: value.toFixed(2),
+      asOf: ctx.today,
+      note,
+      ...(limit != null ? { creditLimit: limit.toFixed(2) } : {}),
+    });
   }
-  return { recorded: true, value, field };
+  return { recorded: true, value, field, limit };
 }
 
 // ---------------------------------------------------------------------------

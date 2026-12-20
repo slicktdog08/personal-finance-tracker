@@ -166,6 +166,31 @@ describe("first sync", () => {
     assert.equal(bal.length, 1);
     assert.equal(bal[0].balance, "470.00");
   });
+
+  test("records the card's credit limit; a later null or 0 never replaces it", async () => {
+    const cardLimit = async () => {
+      const rows = await db.select().from(accountBalances).where(eq(accountBalances.accountId, f.creditId));
+      assert.equal(rows.length, 1);
+      return rows[0].creditLimit;
+    };
+    fake.balances.set(CARD, { ledger: 300, available: 1700, limit: 2000 });
+    const s1 = await runSync({ trigger: "cli", enrollmentDbId });
+    assert.equal(s1.status, "ok");
+    assert.equal(await cardLimit(), "2000.00");
+
+    for (const limit of [0, null, undefined]) {
+      fake.balances.set(CARD, { ledger: 310, available: 1690, limit });
+      const s = await runSync({ trigger: "cli", enrollmentDbId });
+      assert.equal(s.status, "ok");
+      assert.equal(await cardLimit(), "2000.00", `limit=${limit}`);
+    }
+
+    // Cash accounts never get a limit, even if a provider sends one.
+    fake.balances.set(CHK, { ledger: 500, available: 470, limit: 250 });
+    await runSync({ trigger: "cli", enrollmentDbId });
+    const [chk] = await db.select().from(accountBalances).where(eq(accountBalances.accountId, f.checkingId));
+    assert.equal(chk.creditLimit, null);
+  });
 });
 
 describe("pending lifecycle", () => {

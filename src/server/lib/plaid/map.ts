@@ -94,7 +94,15 @@ export function mapTransactions(rows: PlaidTransaction[], range: DateRange): Pro
 }
 
 // /accounts/get balances: `current` is the balance for cash accounts and the amount owed
-// (positive) for credit and loans, so no sign flip is needed for either type.
+// (positive) for credit and loans, so no sign flip is needed for either type. `limit` is the
+// credit limit for credit accounts (the overdraft limit for some depository ones — the
+// writer only reads it for credit). Some institutions send null or 0 for "unknown"; both map
+// to null so they can never replace a real limit.
 export function mapBalances(a: PlaidAccount): ProviderBalances {
-  return { ledger: a.balances.current, available: a.balances.available };
+  const limit = a.balances.limit;
+  return {
+    ledger: a.balances.current,
+    available: a.balances.available,
+    limit: typeof limit === "number" && Number.isFinite(limit) && limit > 0 ? limit : null,
+  };
 }

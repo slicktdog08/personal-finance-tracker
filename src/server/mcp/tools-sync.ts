@@ -160,6 +160,8 @@ export function registerSyncTools(server: McpServer) {
             promoted: a.promoted,
             expired: a.expired,
             softDupes: a.softDupes.length,
+            // Credit limit the bank reported (null when it sent none, null or 0).
+            ...(a.balance?.limit != null ? { creditLimit: a.balance.limit } : {}),
             error: a.error,
           })),
         })),
