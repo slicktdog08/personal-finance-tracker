@@ -24,8 +24,12 @@ const num = (s: string) => {
   return s.trim() === "" || Number.isNaN(n) ? null : n;
 };
 
-/** One asset as a list row; expanded it edits the asset and its value history. */
-export function AssetCard({ asset }: { asset: AssetInfo }) {
+/**
+ * One asset as a list row; expanded it edits the asset and its value history. An archived asset
+ * (sold, written off, no more updates) keeps its history and still counts toward net worth as of
+ * its last value; it just moves to the page's Archived card.
+ */
+export function AssetCard({ asset, archived = false }: { asset: AssetInfo; archived?: boolean }) {
   const [pending, start] = useTransition();
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
@@ -67,6 +71,7 @@ export function AssetCard({ asset }: { asset: AssetInfo }) {
           <span className="mp-listrow__title">{asset.name}</span>
           <span className="mp-listrow__sub truncate">
             {meta.label}
+            {archived && " · archived"}
           </span>
         </span>
         <span className="mp-listrow__end">
@@ -170,22 +175,37 @@ export function AssetCard({ asset }: { asset: AssetInfo }) {
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
-            <p className="text-xs text-fg-3">Sold it? Record a $0 value on the sale date — past months keep what it was worth.</p>
-            {confirmDelete ? (
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-fg-3">Delete it and its whole history?</span>
-                <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>
-                  Keep
-                </Button>
-                <Button size="sm" variant="danger" loading={pending} onClick={() => start(() => deleteAsset(asset.id))}>
-                  Delete
-                </Button>
-              </div>
-            ) : (
-              <Button size="sm" variant="ghost" icon="trash-2" onClick={() => setConfirmDelete(true)}>
-                Delete asset
+            <p className="text-xs text-fg-3">
+              {archived
+                ? "Archived — kept for history. Unarchive it to list it with your assets again."
+                : "Sold it? Record a $0 value on the sale date — past months keep what it was worth — then archive it."}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={archived ? "archive-restore" : "archive"}
+                loading={pending}
+                onClick={() => save({ active: archived })}
+              >
+                {archived ? "Unarchive" : "Archive"}
               </Button>
-            )}
+              {confirmDelete ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-fg-3">Delete it and its whole history?</span>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>
+                    Keep
+                  </Button>
+                  <Button size="sm" variant="danger" loading={pending} onClick={() => start(() => deleteAsset(asset.id))}>
+                    Delete
+                  </Button>
+                </div>
+              ) : (
+                <Button size="sm" variant="ghost" icon="trash-2" onClick={() => setConfirmDelete(true)}>
+                  Delete asset
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       )}

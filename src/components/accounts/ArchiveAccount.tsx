@@ -38,13 +38,24 @@ export function ArchiveAccountButton({
 }
 
 /** Collapsed-by-default card holding archived accounts at the bottom of a page. */
-export function ArchivedSection({ count, children }: { count: number; children: React.ReactNode }) {
+export function ArchivedSection({
+  count,
+  children,
+  noun = "account",
+  blurb = "Paid off or closed accounts, kept for history.",
+}: {
+  count: number;
+  children: React.ReactNode;
+  /** What's archived, singular — "account", "asset", "item". */
+  noun?: string;
+  blurb?: string;
+}) {
   const [open, setOpen] = useState(false);
   if (count === 0) return null;
   return (
     <Card
       title="Archived"
-      meta={`${count} account${count === 1 ? "" : "s"}`}
+      meta={`${count} ${noun}${count === 1 ? "" : "s"}`}
       icon={<Icon name="archive" size={15} className="text-fg-3" />}
       action={
         <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
@@ -56,13 +67,13 @@ export function ArchivedSection({ count, children }: { count: number; children: 
       {open ? (
         <div className="space-y-3">
           <p className="text-xs text-fg-3">
-            Kept for history — balances and transactions stay, but these accounts are left out of the lists above and of
-            debt planning.
+            Kept for history — balances, values and transactions stay and still count toward net worth, but these
+            are left out of the lists above and of debt planning.
           </p>
           {children}
         </div>
       ) : (
-        <p className="text-xs text-fg-3">Paid off or closed accounts, kept for history.</p>
+        <p className="text-xs text-fg-3">{blurb}</p>
       )}
     </Card>
   );
