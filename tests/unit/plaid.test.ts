@@ -86,7 +86,17 @@ describe("plaid map", () => {
     assert.equal(m.lastFour, "0000");
     assert.equal(m.enrollmentId, "I1");
     assert.equal(m.institutionName, "First Platypus Bank");
-    assert.deepEqual(mapBalances(a), { ledger: 110, available: 100 });
+    assert.deepEqual(mapBalances(a), { ledger: 110, available: 100, limit: null });
+  });
+
+  test("balances: a credit limit passes through; null, 0 and junk map to null", () => {
+    const card = (limit: number | null): PlaidAccount =>
+      ({ account_id: "c", balances: { available: 1500, current: 500, limit, iso_currency_code: "USD", unofficial_currency_code: null } }) as PlaidAccount;
+    assert.equal(mapBalances(card(2000)).limit, 2000);
+    assert.equal(mapBalances(card(null)).limit, null);
+    assert.equal(mapBalances(card(0)).limit, null);
+    assert.equal(mapBalances(card(-5)).limit, null);
+    assert.equal(mapBalances(card(Number.NaN)).limit, null);
   });
 
   test("errors: only item-level codes disconnect", () => {

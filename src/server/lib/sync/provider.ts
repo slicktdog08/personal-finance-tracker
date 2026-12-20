@@ -54,6 +54,10 @@ export interface ProviderBalances {
   // For credit: ledger = amount owed, available = remaining credit.
   ledger: number | null;
   available: number | null;
+  // Credit accounts: the credit limit, when the provider reports one. Only a positive number
+  // is a limit — providers that don't report one leave it out or null, and the sync writer
+  // ignores null/0 so a missing value never overwrites a known limit.
+  limit?: number | null;
 }
 
 export interface DateRange {
