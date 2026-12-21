@@ -12,6 +12,8 @@ import { updateAccount, addAccountBalance, deleteAccountBalance } from "@/server
 import { ArchiveAccountButton } from "@/components/accounts/ArchiveAccount";
 import { Field, Glyph, Icon, IconButton, Input, Money, ProgressBar, Select, Button, cx } from "@/components/ds";
 import { accountGlyph, accountMaskLine } from "./account-glyph";
+import { StatementList } from "@/components/documents/StatementList";
+import type { AccountStatement } from "@/server/documents";
 
 export interface BalanceRow {
   id: number;
@@ -63,6 +65,7 @@ export function AccountCard({
   holdings = [],
   trades = [],
   formerNumbers = [],
+  statements = [],
   archived = false,
 }: {
   account: AccountInfo;
@@ -75,6 +78,8 @@ export function AccountCard({
   trades?: TradeRow[];
   /** Numbers of accounts merged into this one; statements carrying them still import here. */
   formerNumbers?: string[];
+  /** Stored statement PDFs for this account (documents vault), newest first. */
+  statements?: AccountStatement[];
   /** Archived accounts sit in the page's Archived section and offer Unarchive instead. */
   archived?: boolean;
   /** Present when a bank-sync account feeds this one (settings → Bank Sync). */
@@ -431,6 +436,8 @@ export function AccountCard({
               )}
             </div>
           )}
+
+          <StatementList statements={statements} />
 
           {!isCash && !isLiability && !isRetirement && (
             <p className="text-xs text-fg-3">

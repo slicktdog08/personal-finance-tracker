@@ -67,6 +67,8 @@ export interface TxRow {
   splits?: SplitPiece[];
   /** Where the row came from: import | pdf | manual | <provider id>. */
   source?: string | null;
+  /** The stored statement PDF this row was imported from (documents vault). */
+  statementDocumentId?: number | null;
 }
 
 /** The whole filtered set's size and totals (not just this page), for the summary line. */

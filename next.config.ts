@@ -16,19 +16,29 @@ const nextConfig: NextConfig = {
     proxyClientMaxBodySize: "30mb",
   },
   // Baseline hardening for a publicly-reachable app holding financial data. These
-  // three are safe for this app specifically: it never frames itself, serves no
-  // user-uploaded content inline, and has no cross-origin callers that need a full
-  // referrer. A Content-Security-Policy is the notable gap — it needs per-deploy
-  // nonce wiring, so it is left out rather than added in a form that silently
-  // does nothing.
+  // three are safe for this app specifically: it never frames itself (except its own
+  // stored documents, below), serves no user-uploaded content inline outside that route,
+  // and has no cross-origin callers that need a full referrer. A Content-Security-Policy
+  // is the notable gap — it needs per-deploy nonce wiring, so it is left out rather than
+  // added in a form that silently does nothing.
   async headers() {
     return [
       {
-        source: "/:path*",
+        // Everything except stored documents, which the Documents page previews in a frame.
+        source: "/((?!api/documents/).*)",
         headers: [
           { key: "X-Frame-Options", value: "DENY" },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ],
+      },
+      {
+        // Framable by this app only (its route also sends CSP frame-ancestors 'self').
+        source: "/api/documents/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "no-referrer" },
         ],
       },
     ];

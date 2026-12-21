@@ -175,6 +175,7 @@ export default async function MonthPage({
             pending: t.pending,
             splits: t.splits,
             source: t.source,
+            statementDocumentId: t.statementDocumentId,
           }))}
           categoryOptions={categoryOptions}
           accounts={accounts.map((a) => ({ id: a.id, accountNumber: a.accountNumber, label: a.label }))}

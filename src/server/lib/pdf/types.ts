@@ -159,6 +159,11 @@ export interface ParsedStatement {
   reconciled: boolean | null;
   notes: string[];
   sampleLines: string[]; // first lines, shown when unrecognized to aid writing a parser
+  /**
+   * The stored copy of this PDF (documents vault), held as pending until the import commits.
+   * Shared by every account section of one file; null when document storage is off or failed.
+   */
+  documentId: number | null;
 }
 
 // Per-file payload sent from the browser (base64 so it serializes cleanly across the
@@ -183,6 +188,11 @@ export interface CommitStatementInput {
   positions?: ParsedPosition[];
   /** The date the positions are as of (the statement's period end). */
   positionsAsOf?: string | null;
+  /** The statement's period, recorded on its document link. */
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  /** The stored PDF (ParsedStatement.documentId) to confirm and link to this import. */
+  documentId?: number | null;
 }
 
 export interface PdfCommitResult {
@@ -201,4 +211,6 @@ export interface PdfCommitResult {
   tradesRecorded: number;
   /** Holdings written to investment_positions. */
   positionsRecorded: number;
+  /** PDFs kept in the documents vault by this commit. */
+  documentsStored: number;
 }

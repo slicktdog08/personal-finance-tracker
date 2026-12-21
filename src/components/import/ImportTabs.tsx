@@ -8,6 +8,7 @@ import { Button, Icon, PageHeader, SubTabs, type IconName } from "@/components/d
 import { resyncTransactionPeriods } from "@/server/actions/transactions";
 import type { CategoryOption } from "@/server/queries";
 import type { CategoryRule } from "@/server/lib/categorize";
+import { hasImportHandoff } from "@/lib/import-handoff";
 
 interface Account {
   id: number;
@@ -24,7 +25,8 @@ export function ImportTabs({
   categoryOptions: CategoryOption[];
   rules: CategoryRule[];
 }) {
-  const [tab, setTab] = useState<"csv" | "pdf">("csv");
+  // Statements handed over from Documents (backfill) open on the PDF tab.
+  const [tab, setTab] = useState<"csv" | "pdf">(() => (hasImportHandoff() ? "pdf" : "csv"));
 
   return (
     <div className="space-y-5">

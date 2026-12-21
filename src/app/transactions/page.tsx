@@ -198,6 +198,7 @@ export default async function TransactionsPage({
           pending: t.pending,
           splits: t.splits,
           source: t.source,
+          statementDocumentId: t.statementDocumentId,
         }))}
         categoryOptions={catOptions}
         accounts={accounts.map((a) => ({

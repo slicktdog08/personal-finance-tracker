@@ -42,6 +42,18 @@ the commented template.
 | `PLAID_ENV` | `sandbox` (default) or `production` |
 | `PLAID_REDIRECT_URI`, `PLAID_WEBHOOK_URL` | Override the URLs derived from `APP_URL` |
 
+## Documents ([documents.md](documents.md))
+
+| Variable | Purpose |
+|---|---|
+| `DOCUMENT_ENCRYPTION_KEY` | `openssl rand -hex 32`. Turns the documents vault on; every file is encrypted with it. **Back it up** — losing it loses every document |
+| `DOCUMENT_STORAGE` | `local` (default) or `s3` |
+| `DOCUMENT_STORAGE_DIR` | Local storage directory. Default `./data/documents` (`/app/data/documents` in Docker) |
+| `DOCUMENT_S3_BUCKET`, `DOCUMENT_S3_REGION` | The private bucket and its region |
+| `DOCUMENT_S3_PREFIX` | Key prefix inside the bucket, e.g. `documents/` |
+| `DOCUMENT_S3_ENDPOINT` | S3-compatible endpoint (R2, MinIO, B2) |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | S3 credentials, unless a profile or instance role provides them |
+
 ## Claude ([claude-mcp.md](claude-mcp.md))
 
 | Variable | Purpose |

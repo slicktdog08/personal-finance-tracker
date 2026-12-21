@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { getStatementsByAccount } from "@/server/documents";
 import { SetupNotice } from "@/components/SetupNotice";
 import { DebtCard, type DebtRank } from "@/components/debts/DebtCard";
 import { AddDebt } from "@/components/debts/AddDebt";
@@ -29,9 +30,9 @@ const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const isStrategy = (v: unknown): v is DebtStrategy => DEBT_STRATEGIES.includes(v as DebtStrategy);
 
 export default async function DebtsPage({ searchParams }: { searchParams: Promise<SP> }) {
-  let debts, ledger, payments, billNames, usage, lastTxn, periods;
+  let debts, ledger, payments, billNames, usage, lastTxn, periods, statements;
   try {
-    [debts, ledger, payments, billNames, usage, lastTxn, periods] = await Promise.all([
+    [debts, ledger, payments, billNames, usage, lastTxn, periods, statements] = await Promise.all([
       getLiabilityAccounts(),
       getLiabilityLedger(),
       getLiabilityPaymentTotals(),
@@ -39,6 +40,7 @@ export default async function DebtsPage({ searchParams }: { searchParams: Promis
       getAccountUsageCounts(),
       getAccountLastTxnDates(),
       getPeriods(),
+      getStatementsByAccount(),
     ]);
   } catch (e) {
     return <SetupNotice error={e} />;
@@ -245,6 +247,7 @@ export default async function DebtsPage({ searchParams }: { searchParams: Promis
             txnCount={usageMap.get(d.id) ?? 0}
             lastTxn={lastTxn.get(d.id) ?? null}
             order={rankOf(d.id)}
+            statements={statements.get(d.id)}
           />
         ))}
         <ArchivedSection count={archived.length}>
@@ -257,6 +260,7 @@ export default async function DebtsPage({ searchParams }: { searchParams: Promis
               payments={payments.get(d.id) ?? null}
               txnCount={usageMap.get(d.id) ?? 0}
               lastTxn={lastTxn.get(d.id) ?? null}
+              statements={statements.get(d.id)}
             />
           ))}
         </ArchivedSection>
