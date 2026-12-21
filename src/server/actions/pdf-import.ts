@@ -24,6 +24,8 @@ import type {
   StatementBalance,
 } from "@/server/lib/pdf/types";
 import { requireSession } from "@/server/auth/session";
+import { heldDates, supersedeSnapshot } from "@/server/lib/balance-ledger";
+import { orderSnapshots } from "@/server/lib/balance-priority";
 import { dayBefore, planBalanceWrites, statementPoints } from "@/server/lib/pdf/balances";
 import { attachPendingMatches } from "@/server/pending";
 
@@ -407,13 +409,8 @@ export async function commitPdfStatements(
       if (points.length) {
         // One snapshot per account + date: re-uploading a statement refreshes its own rows and
         // never piles up duplicates or overwrites a balance entered by hand.
-        const existing = await db
-          .select({
-            id: accountBalances.id,
-            asOf: accountBalances.asOf,
-            balance: accountBalances.balance,
-            source: accountBalances.source,
-          })
+        const onDates = await db
+          .select()
           .from(accountBalances)
           .where(
             and(
@@ -421,8 +418,10 @@ export async function commitPdfStatements(
               inArray(accountBalances.asOf, points.map((p) => p.asOf)),
             ),
           );
+        const existing = orderSnapshots(onDates);
+        const held = heldDates(onDates); // someone voided or corrected these: leave them be
         const plan = planBalanceWrites(
-          points,
+          points.filter((p) => !held.has(p.asOf)),
           existing.map((e) => ({ ...e, balance: Number(e.balance) })),
         );
         for (let k = 0; k < plan.inserts.length; k += 500) {
@@ -440,17 +439,25 @@ export async function commitPdfStatements(
           );
         }
         for (const u of plan.updates) {
-          await db
-            .update(accountBalances)
-            .set({
-              balance: u.point.balance.toFixed(2),
-              note: u.point.note,
-              source: u.point.source,
-              // Only when the statement prints them — a refresh never blanks a known rate.
-              ...(u.point.apr != null && { apr: u.point.apr.toFixed(2) }),
-              ...(u.point.minPayment != null && { minPayment: u.point.minPayment.toFixed(2) }),
-            })
-            .where(eq(accountBalances.id, u.id));
+          const old = existing.find((e) => e.id === u.id)!;
+          await db.transaction((tx) =>
+            supersedeSnapshot(
+              tx,
+              old,
+              {
+                accountId: acctId,
+                asOf: old.asOf,
+                balance: u.point.balance.toFixed(2),
+                note: u.point.note,
+                source: u.point.source,
+                creditLimit: old.creditLimit,
+                // Only when the statement prints them — a refresh never blanks a known rate.
+                apr: u.point.apr != null ? u.point.apr.toFixed(2) : old.apr,
+                minPayment: u.point.minPayment != null ? u.point.minPayment.toFixed(2) : old.minPayment,
+              },
+              "Refreshed by a statement import",
+            ),
+          );
         }
         balancesRecorded += plan.inserts.length + plan.updates.length;
       }

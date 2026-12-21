@@ -34,7 +34,9 @@ import {
 } from "@/server/db/schema";
 import { alias } from "drizzle-orm/mysql-core";
 import type { PayFrequency } from "@/constants/enums";
-import { dailyBalances, daysBetween, type DatedSnapshot } from "@/server/lib/trends";
+import { comparableNetWorth, countedBalance, dailyBalances, daysBetween, netWorthOf, snapshotPerDay, type DatedSnapshot } from "@/server/lib/trends";
+import { liveSnapshots, statementRowIds } from "@/server/lib/balance-ledger";
+import { effectiveSnapshots, orderSnapshots } from "@/server/lib/balance-priority";
 import { round2, paydaysInMonth, type DebtInput } from "@/server/lib/budget";
 import { planMonth, projectCash, type CashProjection, type MonthSegment, type ProjectionPending } from "@/server/lib/cash-projection";
 import { isPayrollDescription, type ObservedDeposit } from "@/server/lib/payday-reconcile";
@@ -48,6 +50,7 @@ import {
   like,
   sql,
   isNull,
+  getTableColumns,
   or,
   inArray,
   notInArray,
@@ -243,17 +246,17 @@ export async function getBillTransactions(billId: number) {
 }
 
 // ---- Accounts + balances ----
+// Every read of account_balances goes through liveSnapshots / orderSnapshots, which skip voided
+// rows and put the snapshot that counts last on its date (server/lib/balance-priority.ts).
+
+/** Every live snapshot, newest first; the one that counts leads its date. */
 export async function getAccountBalances() {
   await requireSession();
-  return db.select().from(accountBalances).orderBy(desc(accountBalances.asOf), desc(accountBalances.id));
+  return (await liveSnapshots()).reverse();
 }
 export async function getBalancesForAccount(accountId: number) {
   await requireSession();
-  return db
-    .select()
-    .from(accountBalances)
-    .where(eq(accountBalances.accountId, accountId))
-    .orderBy(desc(accountBalances.asOf), desc(accountBalances.id));
+  return (await liveSnapshots(eq(accountBalances.accountId, accountId))).reverse();
 }
 // What each investment account held at its most recent statement close (largest value first).
 export async function getInvestmentHoldings() {
@@ -354,15 +357,7 @@ export async function getCashOnHand(asOf?: string) {
 
   const conds: SQL[] = [inArray(accountBalances.accountId, accts.map((a) => a.id))];
   if (asOf) conds.push(lte(accountBalances.asOf, asOf));
-  const balRows = await db
-    .select({
-      accountId: accountBalances.accountId,
-      balance: accountBalances.balance,
-      asOf: accountBalances.asOf,
-    })
-    .from(accountBalances)
-    .where(and(...conds))
-    .orderBy(desc(accountBalances.asOf), desc(accountBalances.id));
+  const balRows = (await liveSnapshots(and(...conds))).reverse();
 
   // Rows are newest-first, so the first one seen per account is the latest snapshot.
   const latest = new Map<number, { balance: string; asOf: string }>();
@@ -544,18 +539,7 @@ export async function getLiabilityAccounts(asOf?: string): Promise<LiabilityAcco
 
   const conds: SQL[] = [inArray(accountBalances.accountId, accts.map((a) => a.id))];
   if (asOf) conds.push(lte(accountBalances.asOf, asOf));
-  const rows = await db
-    .select({
-      accountId: accountBalances.accountId,
-      balance: accountBalances.balance,
-      creditLimit: accountBalances.creditLimit,
-      apr: accountBalances.apr,
-      minPayment: accountBalances.minPayment,
-      asOf: accountBalances.asOf,
-    })
-    .from(accountBalances)
-    .where(and(...conds))
-    .orderBy(desc(accountBalances.asOf), desc(accountBalances.id));
+  const rows = (await liveSnapshots(and(...conds))).reverse();
 
   // Newest-first: first row per account is the latest snapshot; carry forward the freshest
   // known limit / APR / min payment onto it when a later snapshot omitted them.
@@ -634,17 +618,9 @@ async function firstSnapshotsThisMonth(
   monthStart: string,
   asOf: string,
 ) {
-  const rows = await db
-    .select({ accountId: accountBalances.accountId, balance: accountBalances.balance, asOf: accountBalances.asOf })
-    .from(accountBalances)
-    .where(
-      and(
-        inArray(accountBalances.accountId, unseen),
-        gte(accountBalances.asOf, monthStart),
-        lte(accountBalances.asOf, asOf),
-      ),
-    )
-    .orderBy(asc(accountBalances.asOf), asc(accountBalances.id));
+  const rows = effectiveSnapshots(
+    await liveSnapshots(and(inArray(accountBalances.accountId, unseen), gte(accountBalances.asOf, monthStart), lte(accountBalances.asOf, asOf))),
+  );
   for (const r of rows) {
     const b = toNum(r.balance);
     if (b != null && !out.has(r.accountId)) out.set(r.accountId, { balance: b, asOf: r.asOf, postedSince: null });
@@ -692,27 +668,32 @@ export async function getLiabilityLedger() {
     .from(accounts)
     .where(inArray(accounts.accountType, [...LIABILITY_ACCOUNT_TYPES]));
   if (!liab.length) return [];
-  return db
-    .select()
-    .from(accountBalances)
-    .where(inArray(accountBalances.accountId, liab.map((a) => a.id)))
-    .orderBy(desc(accountBalances.asOf), desc(accountBalances.id));
+  return (await liveSnapshots(inArray(accountBalances.accountId, liab.map((a) => a.id)))).reverse();
 }
 
-// Each account's last snapshot in every month it has one, ascending by date (ties by id). That's
+// Each account's last live snapshot in every month it has one, ascending by date. That's
 // all a month-end series needs — "the latest snapshot ≤ month-end" is always one of these — and
 // it keeps years of daily statement balances from all being pulled into memory.
-function monthEndBalanceRows() {
+async function monthEndBalanceRows() {
   const last = db
     .select({ accountId: accountBalances.accountId, mx: sql<string>`MAX(${accountBalances.asOf})`.as("mx") })
     .from(accountBalances)
+    .where(isNull(accountBalances.voidedAt))
     .groupBy(accountBalances.accountId, sql`YEAR(${accountBalances.asOf})`, sql`MONTH(${accountBalances.asOf})`)
     .as("month_last");
-  return db
-    .select({ accountId: accountBalances.accountId, balance: accountBalances.balance, asOf: accountBalances.asOf })
+  const rows = await db
+    .select({
+      id: accountBalances.id,
+      accountId: accountBalances.accountId,
+      balance: accountBalances.balance,
+      asOf: accountBalances.asOf,
+      source: accountBalances.source,
+      createdAt: accountBalances.createdAt,
+    })
     .from(accountBalances)
     .innerJoin(last, and(eq(last.accountId, accountBalances.accountId), eq(last.mx, accountBalances.asOf)))
-    .orderBy(asc(accountBalances.asOf), asc(accountBalances.id));
+    .where(isNull(accountBalances.voidedAt));
+  return orderSnapshots(rows);
 }
 
 // ---- Balance trends (for the dashboard sparklines) ----
@@ -729,10 +710,7 @@ export interface BalanceTrendPoint {
   assets: number; // car, house, … at their latest recorded value
 }
 
-/** Net worth for one trend month: cash + retirement + assets − cards − loans. */
-export function netWorthOf(t: Pick<BalanceTrendPoint, "cash" | "credit" | "loans" | "retirement" | "assets">): number {
-  return (t.cash ?? 0) + t.retirement + t.assets - (t.credit ?? 0) - (t.loans ?? 0);
-}
+export { netWorthOf };
 
 // Per-month totals for cash on hand, credit owed, and loans outstanding — each computed "as of"
 // that month's end (the latest snapshot ≤ month-end per account, summed by type), exactly like the
@@ -882,39 +860,97 @@ export async function getAccountBalanceTrends(labels: string[]): Promise<Account
 // this over short, recent windows.
 export async function getDailyBalanceTrends(start: string, end: string) {
   await requireSession();
+  return dailyTotals(start, end, await loadDailyInputs(end));
+}
+
+// Everything the daily totals are made of: each account's snapshots and each asset's values up to
+// `end`, in the order dailyBalances needs.
+async function loadDailyInputs(end: string) {
   const [acctRows, balRows, assetRows] = await Promise.all([
-    db.select({ id: accounts.id, accountType: accounts.accountType }).from(accounts),
-    db
-      .select({ accountId: accountBalances.accountId, balance: accountBalances.balance, asOf: accountBalances.asOf })
-      .from(accountBalances)
-      .where(lte(accountBalances.asOf, end))
-      .orderBy(asc(accountBalances.asOf), asc(accountBalances.id)),
+    db.select({ id: accounts.id, label: accounts.label, accountNumber: accounts.accountNumber, accountType: accounts.accountType }).from(accounts).orderBy(asc(accounts.id)),
+    liveSnapshots(lte(accountBalances.asOf, end)),
     db
       .select({ assetId: assetValues.assetId, value: assetValues.value, asOf: assetValues.asOf })
       .from(assetValues)
       .where(lte(assetValues.asOf, end))
       .orderBy(asc(assetValues.asOf), asc(assetValues.id)),
   ]);
-  const group = <K,>(rows: { key: K; asOf: string; v: string | null }[]) => {
-    const m = new Map<K, DatedSnapshot[]>();
-    for (const r of rows) {
-      const n = toNum(r.v);
-      if (n == null) continue;
-      const arr = m.get(r.key);
-      if (arr) arr.push({ asOf: r.asOf, balance: n });
-      else m.set(r.key, [{ asOf: r.asOf, balance: n }]);
-    }
-    return m;
+  const byAccount = new Map<number, (DatedSnapshot & { id: number })[]>();
+  for (const b of balRows) {
+    const n = toNum(b.balance);
+    if (n == null) continue;
+    const arr = byAccount.get(b.accountId);
+    if (arr) arr.push({ id: b.id, asOf: b.asOf, balance: n });
+    else byAccount.set(b.accountId, [{ id: b.id, asOf: b.asOf, balance: n }]);
+  }
+  const byAsset = new Map<number, DatedSnapshot[]>();
+  for (const v of assetRows) {
+    const n = toNum(v.value);
+    if (n == null) continue;
+    const arr = byAsset.get(v.assetId);
+    if (arr) arr.push({ asOf: v.asOf, balance: n });
+    else byAsset.set(v.assetId, [{ asOf: v.asOf, balance: n }]);
+  }
+  return {
+    accounts: acctRows.map((a) => ({ id: a.id, label: a.label ?? `…${a.accountNumber}`, type: a.accountType ?? "", snaps: byAccount.get(a.id) ?? [] })),
+    assets: [...byAsset.values()],
   };
-  const byAccount = group(balRows.map((b) => ({ key: b.accountId, asOf: b.asOf, v: b.balance })));
-  const byAsset = group(assetRows.map((a) => ({ key: a.assetId, asOf: a.asOf, v: a.value })));
-  const typeOf = new Map(acctRows.map((a) => [a.id, a.accountType ?? ""]));
-  return dailyBalances(
-    daysBetween(start, end),
-    [...byAccount].map(([id, snaps]) => ({ type: typeOf.get(id) ?? "", snaps })),
-    [...byAsset.values()],
-    { cash: CASH_ACCOUNT_TYPES, retirement: RETIREMENT_ACCOUNT_TYPES },
-  );
+}
+
+function dailyTotals(start: string, end: string, inputs: Awaited<ReturnType<typeof loadDailyInputs>>) {
+  return dailyBalances(daysBetween(start, end), inputs.accounts, inputs.assets, { cash: CASH_ACCOUNT_TYPES, retirement: RETIREMENT_ACCOUNT_TYPES });
+}
+
+/**
+ * The daily totals for a range (the Trends chart's own figures), the snapshot behind every
+ * account's balance on every day, and the snapshots themselves. `accountIds` narrows the last two
+ * only. Snapshots carried into the range from before it are included, so every id resolves.
+ */
+export async function getBalanceHistory(from: string, to: string, opts: { accountIds?: number[]; includeVoided?: boolean } = {}) {
+  await requireSession();
+  const inputs = await loadDailyInputs(to);
+  const totals = dailyTotals(from, to, inputs);
+  const net = comparableNetWorth(totals);
+  const days = daysBetween(from, to);
+  const shown = inputs.accounts.filter((a) => !opts.accountIds || opts.accountIds.includes(a.id));
+
+  const perAccount = shown.map((a) => ({
+    accountId: a.id,
+    label: a.label,
+    type: a.type,
+    days: snapshotPerDay(days, a.snaps).flatMap((s, i) =>
+      s ? [{ date: days[i], balance: countedBalance(a.type, s.balance), snapshotId: s.id, carriedForward: s.asOf !== days[i] }] : [],
+    ),
+  }));
+
+  const ids = shown.map((a) => a.id);
+  const carriedIn = perAccount.flatMap((a) => (a.days[0]?.carriedForward ? [a.days[0].snapshotId] : []));
+  const rows = ids.length
+    ? await db
+        .select({
+          ...getTableColumns(accountBalances),
+          // Both columns are filled by the database's clock; epoch seconds are right in any session time zone.
+          recordedEpoch: sql<number | null>`UNIX_TIMESTAMP(${accountBalances.createdAt})`,
+          voidedEpoch: sql<number | null>`UNIX_TIMESTAMP(${accountBalances.voidedAt})`,
+        })
+        .from(accountBalances)
+        .where(
+          and(
+            inArray(accountBalances.accountId, ids),
+            or(and(gte(accountBalances.asOf, from), lte(accountBalances.asOf, to)), carriedIn.length ? inArray(accountBalances.id, carriedIn) : undefined),
+            opts.includeVoided ? undefined : isNull(accountBalances.voidedAt),
+          ),
+        )
+        .orderBy(asc(accountBalances.asOf), asc(accountBalances.accountId), asc(accountBalances.id))
+    : [];
+  // Carried-in rows count on their own date by definition; the rest are judged within the range.
+  const effective = new Set([...carriedIn, ...effectiveSnapshots(rows).map((r) => r.id)]);
+  const labelOf = new Map(shown.map((a) => [a.id, a.label]));
+  return {
+    daily: totals.map((t) => ({ ...t, netWorth: net(t) })),
+    accounts: perAccount,
+    snapshots: rows.map((r) => ({ ...r, label: labelOf.get(r.accountId) ?? "", isEffective: effective.has(r.id) })),
+  };
 }
 
 // Every asset with its value history (newest first) and latest value. Values are what it's
@@ -947,11 +983,7 @@ export async function getRetirementAccounts() {
     .where(inArray(accounts.accountType, [...RETIREMENT_ACCOUNT_TYPES]))
     .orderBy(asc(accounts.label));
   if (!accts.length) return [];
-  const bals = await db
-    .select({ accountId: accountBalances.accountId, balance: accountBalances.balance, asOf: accountBalances.asOf })
-    .from(accountBalances)
-    .where(inArray(accountBalances.accountId, accts.map((a) => a.id)))
-    .orderBy(desc(accountBalances.asOf), desc(accountBalances.id));
+  const bals = (await liveSnapshots(inArray(accountBalances.accountId, accts.map((a) => a.id)))).reverse();
   const latest = new Map<number, { balance: string; asOf: string }>();
   for (const b of bals) if (!latest.has(b.accountId)) latest.set(b.accountId, b);
   return accts.map((a) => ({ ...a, balance: toNum(latest.get(a.id)?.balance ?? null), asOf: latest.get(a.id)?.asOf ?? null }));
@@ -1855,20 +1887,7 @@ export interface CashHeld {
 async function walletSnapshots(): Promise<{ balance: number; asOf: string; id: number }[]> {
   const wallets = await getWalletAccounts();
   if (!wallets.length) return [];
-  const rows = await db
-    .select({
-      id: accountBalances.id,
-      balance: accountBalances.balance,
-      asOf: accountBalances.asOf,
-    })
-    .from(accountBalances)
-    .where(
-      inArray(
-        accountBalances.accountId,
-        wallets.map((w) => w.id),
-      ),
-    )
-    .orderBy(asc(accountBalances.asOf), asc(accountBalances.id));
+  const rows = await liveSnapshots(inArray(accountBalances.accountId, wallets.map((w) => w.id)));
   return rows.map((r) => ({ id: r.id, balance: toNum(r.balance) ?? 0, asOf: r.asOf }));
 }
 
@@ -3851,11 +3870,7 @@ export async function getDailyCashOnHand(periodLabel: string): Promise<DailyCash
     .from(accounts)
     .where(inArray(accounts.accountType, [...CASH_ACCOUNT_TYPES]));
   if (!accts.length) return [];
-  const snaps = await db
-    .select({ accountId: accountBalances.accountId, balance: accountBalances.balance, asOf: accountBalances.asOf })
-    .from(accountBalances)
-    .where(and(inArray(accountBalances.accountId, accts.map((a) => a.id)), lte(accountBalances.asOf, end)))
-    .orderBy(asc(accountBalances.asOf), asc(accountBalances.id));
+  const snaps = await liveSnapshots(and(inArray(accountBalances.accountId, accts.map((a) => a.id)), lte(accountBalances.asOf, end)));
   if (!snaps.length) return [];
 
   const lastRecorded = snaps[snaps.length - 1].asOf;
@@ -3958,6 +3973,7 @@ export async function getDataCoverageCounts() {
     db
       .select({ accountId: accountBalances.accountId, month: balMonth, n: sql<number>`COUNT(*)` })
       .from(accountBalances)
+      .where(isNull(accountBalances.voidedAt))
       .groupBy(accountBalances.accountId, balMonth),
   ]);
   return {
@@ -4026,10 +4042,25 @@ export async function paceLedger(from: string, to: string) {
       .innerJoin(periods, eq(periods.id, billInstances.periodId))
       .where(and(gte(periods.label, from.slice(0, 7)), lte(periods.label, to.slice(0, 7)))),
     db
-      .select({ accountId: accountBalances.accountId, asOf: accountBalances.asOf, balance: accountBalances.balance, label: accounts.label, number: accounts.accountNumber })
+      .select({
+        id: accountBalances.id,
+        accountId: accountBalances.accountId,
+        asOf: accountBalances.asOf,
+        balance: accountBalances.balance,
+        source: accountBalances.source,
+        voidedAt: accountBalances.voidedAt,
+        replacedById: accountBalances.replacedById,
+        label: accounts.label,
+        number: accounts.accountNumber,
+      })
       .from(accountBalances)
       .innerJoin(accounts, eq(accounts.id, accountBalances.accountId))
-      .where(and(eq(accounts.accountType, "Credit"), eq(accountBalances.source, "statement"), gte(accountBalances.asOf, from), lte(accountBalances.asOf, to))),
+      .where(and(eq(accounts.accountType, "Credit"), gte(accountBalances.asOf, from), lte(accountBalances.asOf, to)))
+      // A corrected statement balance is still that statement's balance.
+      .then((rows) => {
+        const live = statementRowIds(rows);
+        return rows.filter((r) => live.has(r.id));
+      }),
     db.select({ d: sql<string | null>`MIN(${transactions.txnDate})` }).from(transactions),
     db.select({ txnId: paceOneOffs.txnId, mode: paceOneOffs.mode, note: paceOneOffs.note }).from(paceOneOffs),
     db.select().from(paySchedule).where(eq(paySchedule.active, true)).limit(1),

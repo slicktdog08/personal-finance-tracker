@@ -21,7 +21,7 @@ export interface BalanceRow {
   minPayment: string | null;
   asOf: string;
   note: string | null;
-  /** account_balances.source — null when entered by hand or synced. */
+  /** account_balances.source — null when unknown. */
   source?: string | null;
 }
 export interface HoldingRow {

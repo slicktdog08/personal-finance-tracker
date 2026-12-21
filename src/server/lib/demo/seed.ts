@@ -16,7 +16,7 @@ import { drizzle } from "drizzle-orm/mysql2";
 import { eq, inArray, ne, sql } from "drizzle-orm";
 import type { Connection, Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import * as schema from "../../db/schema";
-import { CATEGORY_DEFAULTS, PAYMENT_TYPE_DEFAULTS, STATUS_DEFAULTS } from "../../../constants/enums";
+import { BALANCE_SOURCES, CATEGORY_DEFAULTS, PAYMENT_TYPE_DEFAULTS, STATUS_DEFAULTS } from "../../../constants/enums";
 import { hashRows } from "../dedup";
 import { monthBounds, periodLabel } from "../period";
 import { encryptToken, hasTokenKey } from "../sync/crypto";
@@ -827,6 +827,7 @@ export async function seedDemo(conn: Connection | Pool, opts: SeedDemoOptions = 
       minPayment: card ? money(card.min) : s.acct === "loan" ? money(LOAN_FACTS.payment) : null,
       asOf: s.asOf,
       note: s.acct === "wallet" ? "Counted" : s.note,
+      source: s.acct === "wallet" ? BALANCE_SOURCES.manual : BALANCE_SOURCES.sync,
       createdAt: at(s.asOf, 21),
     } satisfies typeof accountBalances.$inferInsert;
   });

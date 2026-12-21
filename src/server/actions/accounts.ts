@@ -4,8 +4,10 @@ import { db } from "@/server/db";
 import { accounts, accountBalances, bills } from "@/server/db/schema";
 import { eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { BALANCE_SOURCES, type BalanceSource } from "@/constants/enums";
 import { requireSession } from "@/server/auth/session";
 import { dropAlias, mergeAccounts, planAccountMerge, type MergeResult } from "@/server/lib/account-merge";
+import { correctSnapshot, voidSnapshot, voidSnapshots, type SnapshotEdit } from "@/server/lib/balance-ledger";
 import { moveBalanceSnapshots, type BalanceConflict, type BalanceMoveResult } from "@/server/lib/balance-move";
 
 // A liability account (Credit/Loan) surfaces on /accounts, /debts, and /dashboard — all three
@@ -81,7 +83,7 @@ export async function mergeAccount(fromId: number, intoId: number): Promise<Merg
 /**
  * Move the chosen balance snapshots (balance, limit, APR, minimum payment) from one account to
  * another. Dates the destination already has are skipped or replaced, as asked. Reversible by
- * moving them back, unless `replace` deleted the destination's own rows.
+ * moving them back; with `replace`, the destination's own rows are voided, not deleted.
  */
 export async function moveAccountBalances(
   ids: number[],
@@ -155,6 +157,7 @@ export async function addAccountBalance(
   creditLimit?: number | null,
   apr?: number | null,
   minPayment?: number | null,
+  source: BalanceSource = BALANCE_SOURCES.manual,
 ): Promise<void> {
   await requireSession();
   await db.insert(accountBalances).values({
@@ -165,12 +168,31 @@ export async function addAccountBalance(
     minPayment: minPayment == null ? null : String(minPayment),
     asOf,
     note: note || null,
+    source,
   });
   revalidateLedger();
 }
 
+// Removes a snapshot from every figure and list. The row itself is kept, voided, so the history
+// stays auditable and a sync or re-import can't bring the figure back.
 export async function deleteAccountBalance(id: number): Promise<void> {
   await requireSession();
-  await db.delete(accountBalances).where(eq(accountBalances.id, id));
+  await voidSnapshots(db, [id], "Deleted in the app");
   revalidateLedger();
+}
+
+/** Replace a wrong snapshot with a corrected one; refused if its balance isn't `expectedBalance`. */
+export async function correctAccountBalance(id: number, expectedBalance: number, newBalance: number, reason: string): Promise<SnapshotEdit> {
+  await requireSession();
+  const res = await correctSnapshot(id, expectedBalance, newBalance, reason);
+  if (res.ok) revalidatePath("/", "layout");
+  return res;
+}
+
+/** Void a snapshot, or restore one with `undo`; same `expectedBalance` check. */
+export async function voidAccountBalance(id: number, expectedBalance: number, reason: string, undo = false): Promise<SnapshotEdit> {
+  await requireSession();
+  const res = await voidSnapshot(id, expectedBalance, reason, undo);
+  if (res.ok) revalidatePath("/", "layout");
+  return res;
 }

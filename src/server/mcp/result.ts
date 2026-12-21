@@ -31,6 +31,19 @@ export function money0(v: string | number | null | undefined): number {
   return money(v) ?? 0;
 }
 
+/** One day of the trends chart's totals, as the balance history tools report it. */
+export function dailyRow(d: { label: string; cash: number | null; credit: number | null; loans: number | null; retirement: number; assets: number; netWorth: number | null }) {
+  return {
+    date: d.label,
+    cash: money(d.cash),
+    credit: money(d.credit),
+    loans: money(d.loans),
+    retirement: money0(d.retirement),
+    assets: money0(d.assets),
+    netWorth: money(d.netWorth),
+  };
+}
+
 /** Current month as a period label (YYYY-MM). */
 export function currentPeriodLabel(): string {
   const today = todayIso();

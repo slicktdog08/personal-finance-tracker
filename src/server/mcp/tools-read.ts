@@ -3,9 +3,10 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { getAdvisorProfile } from "./advisor-context";
 import { computePace } from "@/server/pace";
-import { currentPeriodLabel, fail, money, money0, ok, resolvePeriodLabel, trailingPeriodLabels } from "./result";
+import { currentPeriodLabel, dailyRow, fail, money, money0, ok, resolvePeriodLabel, trailingPeriodLabels } from "./result";
 import {
   getAccounts,
+  getBalanceHistory,
   getBalanceTrends,
   netWorthOf,
   getAssets,
@@ -38,6 +39,7 @@ import { monthlyInterest } from "@/server/lib/debt";
 import { projectPayoff } from "@/server/lib/budget";
 import { resolvePaydays, todayIso } from "@/server/lib/pay-schedule";
 import { monthBounds, parsePeriodLabel } from "@/server/lib/period";
+import { daysBetween } from "@/server/lib/trends";
 import { cardRebalanceFrom, rebalancePlans } from "@/server/lib/card-rebalance";
 import { DEBT_STRATEGIES } from "@/constants/enums";
 
@@ -68,6 +70,18 @@ async function billsForPeriod(label: string) {
     paymentType: b.paymentType,
   }));
 }
+
+const MAX_HISTORY_DAYS = 90;
+// claude.ai cuts results off at ~150k characters, and a silently truncated history would mislead.
+const MAX_HISTORY_CHARS = 140_000;
+
+const calendarDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }, "Not a real calendar date.");
 
 export function registerReadTools(server: McpServer) {
   server.registerTool(
@@ -780,6 +794,55 @@ export function registerReadTools(server: McpServer) {
           net: r.cash == null ? null : money0(netWorthOf(r)),
         })),
       });
+    },
+  );
+
+  server.registerTool(
+    "get_balance_history",
+    {
+      title: "Balance history",
+      description:
+        "Day-by-day balances and the snapshots behind them, for finding which snapshot made a day on the trends chart look wrong and confirming a fix. Up to 90 days. `daily` holds the chart's own totals and always covers every account and asset; `accountIds` narrows only `accounts` and `snapshots`. `accounts` gives, per account per day, the balance used and the `snapshotId` it came from; `carriedForward` means that day had no snapshot, so an earlier one still applies. `snapshots` lists the rows dated in the range plus any carried into it. When a date has several, `isEffective` marks the one that counts: a manual or advisor figure beats bank sync, then the latest `recordedAt`. `source` is manual, advisor, transaction (a new transaction's balance adjustment), sync, csv, statement, statement-daily, or unknown for older rows. Bank sync keeps one active row per day, so earlier readings that day are voided as superseded. `includeVoided` adds voided rows.",
+      inputSchema: z.object({
+        from: calendarDate.describe("First day, YYYY-MM-DD."),
+        to: calendarDate.describe("Last day, YYYY-MM-DD (at most 90 days including `from`)."),
+        accountIds: z.array(z.number().int()).min(1).optional().describe("Only these accounts in `accounts` and `snapshots`. Ids from `list_accounts`."),
+        includeVoided: z.boolean().default(false),
+      }),
+      annotations: READ_ONLY,
+    },
+    async ({ from, to, accountIds, includeVoided }) => {
+      if (from > to) return fail("`from` is after `to`.");
+      const span = daysBetween(from, to).length;
+      if (span > MAX_HISTORY_DAYS) return fail(`That range is ${span} days; the most is ${MAX_HISTORY_DAYS}.`);
+      if (accountIds) {
+        const all = await getAccounts();
+        const missing = accountIds.filter((id) => !all.some((a) => a.id === id));
+        if (missing.length) return fail(`No account with id ${missing.join(", ")}.`, { known: all.map((a) => ({ accountId: a.id, label: a.label })) });
+      }
+      const h = await getBalanceHistory(from, to, { accountIds, includeVoided });
+      const iso = (epoch: number | null) => (epoch == null ? null : new Date(Number(epoch) * 1000).toISOString());
+      const result = ok({
+        daily: h.daily.map(dailyRow),
+        accounts: h.accounts.map((a) => ({ ...a, days: a.days.map((d) => ({ ...d, balance: money0(d.balance) })) })),
+        snapshots: h.snapshots.map((s) => ({
+          snapshotId: s.id,
+          accountId: s.accountId,
+          label: s.label,
+          balance: money0(s.balance),
+          asOf: s.asOf,
+          recordedAt: iso(s.recordedEpoch),
+          source: s.source ?? "unknown",
+          note: s.note,
+          isEffective: s.isEffective,
+          voidedAt: iso(s.voidedEpoch),
+          voidReason: s.voidReason,
+          replacedById: s.replacedById,
+        })),
+      });
+      const size = result.content.reduce((n, c) => n + (c.type === "text" ? c.text.length : 0), 0);
+      if (size > MAX_HISTORY_CHARS) return fail("That's too much to return in one result. Ask for a shorter range, or pass `accountIds`.");
+      return result;
     },
   );
 

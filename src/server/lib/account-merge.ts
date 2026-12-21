@@ -14,6 +14,7 @@ import {
   transactions,
 } from "@/server/db/schema";
 import { count, eq, inArray, type SQL } from "drizzle-orm";
+import { liveSnapshots, voidSnapshots } from "@/server/lib/balance-ledger";
 import type { MySqlTable } from "drizzle-orm/mysql-core";
 
 // Folding one account into another: a reissued card (new last four, same account) shows up as
@@ -78,7 +79,8 @@ interface Loaded {
   plan: MergePlan;
   from: typeof accounts.$inferSelect;
   into: typeof accounts.$inferSelect;
-  dropBalanceIds: number[];
+  /** Snapshots to void, each with the kept account's row for that date. */
+  dropBalances: { id: number; keptId: number }[];
   dropPositionIds: number[];
   unlinkBudgetLineIds: number[];
 }
@@ -97,11 +99,11 @@ async function load(q: Q, fromId: number, intoId: number): Promise<Loaded | { er
 
   // Same-date balance snapshots: the kept account's reading stands.
   const [fromBal, intoBal] = await Promise.all([
-    q.select({ id: accountBalances.id, asOf: accountBalances.asOf }).from(accountBalances).where(eq(accountBalances.accountId, fromId)),
-    q.select({ asOf: accountBalances.asOf }).from(accountBalances).where(eq(accountBalances.accountId, intoId)),
+    liveSnapshots(eq(accountBalances.accountId, fromId), q),
+    liveSnapshots(eq(accountBalances.accountId, intoId), q),
   ]);
-  const intoBalDates = new Set(intoBal.map((b) => b.asOf));
-  const dropBalanceIds = fromBal.filter((b) => intoBalDates.has(b.asOf)).map((b) => b.id);
+  const keptOn = new Map(intoBal.map((b) => [b.asOf, b.id])); // ascending, so the one that counts
+  const dropBalances = fromBal.filter((b) => keptOn.has(b.asOf)).map((b) => ({ id: b.id, keptId: keptOn.get(b.asOf)! }));
 
   // Holdings are one whole snapshot per date, so a date both accounts have keeps the kept one's.
   const [fromPos, intoPos] = await Promise.all([
@@ -148,9 +150,9 @@ async function load(q: Q, fromId: number, intoId: number): Promise<Loaded | { er
   if (bill === "dropped") {
     warnings.push(`Both accounts are tied to a bill. ${nameOf(into)} keeps its own; payments made to the other bill will not count toward it.`);
   }
-  if (dropBalanceIds.length) {
+  if (dropBalances.length) {
     warnings.push(
-      `${dropBalanceIds.length} balance snapshot${dropBalanceIds.length === 1 ? "" : "s"} fall on a date ${nameOf(into)} already has a balance for, and will be discarded.`,
+      `${dropBalances.length} balance snapshot${dropBalances.length === 1 ? "" : "s"} fall on a date ${nameOf(into)} already has a balance for, and will be voided.`,
     );
   }
   if (dropPositionIds.length) {
@@ -170,15 +172,15 @@ async function load(q: Q, fromId: number, intoId: number): Promise<Loaded | { er
   return {
     from,
     into,
-    dropBalanceIds,
+    dropBalances,
     dropPositionIds,
     unlinkBudgetLineIds,
     plan: {
       from: side(from),
       into: side(into),
       transactions: txns,
-      balances: fromBal.length - dropBalanceIds.length,
-      balancesDropped: dropBalanceIds.length,
+      balances: fromBal.length - dropBalances.length,
+      balancesDropped: dropBalances.length,
       importBatches: batches,
       trades,
       positions: fromPos.length - dropPositionIds.length,
@@ -218,7 +220,7 @@ export async function mergeAccounts(fromId: number, intoId: number): Promise<Mer
       const { from, into, plan } = l;
 
       // Rows that can't coexist with the kept account's own go first; the rest are repointed.
-      if (l.dropBalanceIds.length) await tx.delete(accountBalances).where(inArray(accountBalances.id, l.dropBalanceIds));
+      for (const d of l.dropBalances) await voidSnapshots(tx, [d.id], `Account merge: ${into.accountNumber} already had this date`, d.keptId);
       if (l.dropPositionIds.length) await tx.delete(investmentPositions).where(inArray(investmentPositions.id, l.dropPositionIds));
       if (l.unlinkBudgetLineIds.length) await tx.update(budgetLines).set({ accountId: null }).where(inArray(budgetLines.id, l.unlinkBudgetLineIds));
 

@@ -45,6 +45,36 @@ export function shortDayLabel(day: string): string {
 }
 const DAY_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+/** For each day (ascending), the latest of `snaps` (ascending by asOf; ties: the last) on or before it. */
+export function snapshotPerDay<S extends DatedSnapshot>(days: string[], snaps: S[]): (S | null)[] {
+  let i = -1;
+  return days.map((day) => {
+    while (i + 1 < snaps.length && snaps[i + 1].asOf <= day) i++;
+    return i < 0 ? null : snaps[i];
+  });
+}
+
+/** What a balance adds to the totals: a loan never counts below zero. */
+export function countedBalance(type: string, balance: number): number {
+  return type === "Loan" ? Math.max(0, balance) : balance;
+}
+
+/** Net worth for one point: cash + retirement + assets − cards − loans. */
+export function netWorthOf(t: Pick<TrendMonth, "cash" | "credit" | "loans" | "retirement" | "assets">): number {
+  return (t.cash ?? 0) + t.retirement + t.assets - (t.credit ?? 0) - (t.loans ?? 0);
+}
+
+/**
+ * Net worth, held back (null) at points before every kind of balance `window` is made of had been
+ * recorded, so the time before debts were tracked doesn't read as a small positive net worth that
+ * "crashes" when the cards first show up.
+ */
+export function comparableNetWorth(window: TrendMonth[]): (t: TrendMonth) => number | null {
+  const hasCredit = window.some((t) => t.credit != null);
+  const hasLoans = window.some((t) => t.loans != null);
+  return (t) => (t.cash == null || (hasCredit && t.credit == null) || (hasLoans && t.loans == null) ? null : netWorthOf(t));
+}
+
 /**
  * Balances as of the end of each day — the same "latest snapshot on or before" rule the monthly
  * trend uses, just at a daily grain, so a synced account shows how it moved through the month and
@@ -57,27 +87,24 @@ export function dailyBalances(
   assets: DatedSnapshot[][],
   kinds: { cash: readonly string[]; retirement: readonly string[] },
 ): (TrendMonth & { label: string })[] {
-  const acctIdx = accounts.map(() => -1);
-  const assetIdx = assets.map(() => -1);
-  return days.map((day) => {
+  const acctDays = accounts.map((a) => snapshotPerDay(days, a.snaps));
+  const assetDays = assets.map((snaps) => snapshotPerDay(days, snaps));
+  return days.map((day, d) => {
     let cash: number | null = null;
     let credit: number | null = null;
     let loans: number | null = null;
     let retirement = 0;
     let assetTotal = 0;
     accounts.forEach((a, k) => {
-      while (acctIdx[k] + 1 < a.snaps.length && a.snaps[acctIdx[k] + 1].asOf <= day) acctIdx[k]++;
-      if (acctIdx[k] < 0) return;
-      const bal = a.snaps[acctIdx[k]].balance;
+      const snap = acctDays[k][d];
+      if (!snap) return;
+      const bal = countedBalance(a.type, snap.balance);
       if (kinds.cash.includes(a.type)) cash = (cash ?? 0) + bal;
       else if (a.type === "Credit") credit = (credit ?? 0) + bal;
-      else if (a.type === "Loan") loans = (loans ?? 0) + Math.max(0, bal);
+      else if (a.type === "Loan") loans = (loans ?? 0) + bal;
       else if (kinds.retirement.includes(a.type)) retirement += bal;
     });
-    assets.forEach((snaps, k) => {
-      while (assetIdx[k] + 1 < snaps.length && snaps[assetIdx[k] + 1].asOf <= day) assetIdx[k]++;
-      if (assetIdx[k] >= 0) assetTotal += snaps[assetIdx[k]].balance;
-    });
+    for (const perDay of assetDays) assetTotal += perDay[d]?.balance ?? 0;
     return { label: day, cash: r(cash), credit: r(credit), loans: r(loans), retirement: round2(retirement), assets: round2(assetTotal) };
   });
 }

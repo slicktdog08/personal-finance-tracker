@@ -17,6 +17,8 @@ import { categorize, type CategoryRule } from "@/server/lib/categorize";
 import { applyRules, loadRules } from "@/server/lib/rules";
 import { dateToYearMonth } from "@/server/lib/period";
 import { todayIso } from "@/server/lib/pay-schedule";
+import { BALANCE_SOURCES } from "@/constants/enums";
+import { heldDates, supersedeSnapshot } from "@/server/lib/balance-ledger";
 import { ensureDataPeriods } from "@/server/periods";
 import { LOCAL_SOURCES } from "@/constants/sync";
 import { decryptToken, encryptToken } from "./crypto";
@@ -54,8 +56,9 @@ export interface AccountRunDetail {
   expired: number;
   softDupes: { date: string; amount: number; direction: string; description: string; existingId: number; existingDescription: string }[];
   // `limit`: the credit limit written with the snapshot (credit accounts only; null when the
-  // provider sent none, or null/0, which never replaces a known limit).
-  balance: { recorded: boolean; value: number | null; field: "available" | "ledger" | null; limit?: number | null } | null;
+  // provider sent none, or null/0, which never replaces a known limit). `held`: not recorded
+  // because someone voided or corrected that day's balance.
+  balance: { recorded: boolean; value: number | null; field: "available" | "ledger" | null; limit?: number | null; held?: boolean } | null;
   error: string | null;
   skipped: string | null;
 }
@@ -809,32 +812,29 @@ async function recordBalance(sa: SyncAccount, accountId: number, ctx: RunContext
   // A cash account recorded from the ledger means the bank sent no usable available balance
   // (e.g. Capital One's "0.00" placeholder) — say so, or the snapshot reads like a bug.
   const note = isCash && field === "ledger" ? `Synced from ${ctx.provider.id} (balance; bank reported no available balance)` : `Synced from ${ctx.provider.id} (${field})`;
-  const [existing] = await db
-    .select({ id: accountBalances.id, note: accountBalances.note })
+  // The day's own sync row is never edited: a changed figure is a new row that supersedes it, and
+  // an unchanged one writes nothing. Rows from anyone else are left alone; whether theirs or this
+  // one counts is decided at read time (lib/balance-priority.ts).
+  const today = await db
+    .select()
     .from(accountBalances)
-    .where(and(eq(accountBalances.accountId, accountId), eq(accountBalances.asOf, ctx.today)))
-    .limit(1);
-  if (existing) {
-    // Same-day snapshot: refresh the figure, keep APR/min-payment that may have been entered
-    // by hand. The note and limit are only overwritten on a row sync wrote — a hand-entered
-    // limit for today stands until tomorrow's snapshot.
-    const ours = existing.note?.startsWith("Synced from") ?? false;
-    await db
-      .update(accountBalances)
-      .set({
-        balance: value.toFixed(2),
-        ...(ours ? { note } : {}),
-        ...(ours && limit != null ? { creditLimit: limit.toFixed(2) } : {}),
-      })
-      .where(eq(accountBalances.id, existing.id));
-  } else {
-    await db.insert(accountBalances).values({
-      accountId,
-      balance: value.toFixed(2),
-      asOf: ctx.today,
-      note,
-      ...(limit != null ? { creditLimit: limit.toFixed(2) } : {}),
-    });
+    .where(and(eq(accountBalances.accountId, accountId), eq(accountBalances.asOf, ctx.today)));
+  // Someone voided or corrected today's balance: the bank's figure must not come back over it.
+  if (heldDates(today).size) return { recorded: false, value, field, limit, held: true };
+  const ours = today.find((r) => !r.voidedAt && (r.source === BALANCE_SOURCES.sync || (r.source == null && r.note?.startsWith("Synced from"))));
+  const next = {
+    accountId,
+    balance: value.toFixed(2),
+    asOf: ctx.today,
+    note,
+    source: BALANCE_SOURCES.sync,
+    creditLimit: limit != null ? limit.toFixed(2) : (ours?.creditLimit ?? null),
+    apr: ours?.apr ?? null,
+    minPayment: ours?.minPayment ?? null,
+  };
+  if (!ours) await db.insert(accountBalances).values(next);
+  else if (ours.balance !== next.balance || ours.creditLimit !== next.creditLimit) {
+    await db.transaction((tx) => supersedeSnapshot(tx, ours, next, "Superseded by a later sync"));
   }
   return { recorded: true, value, field, limit };
 }

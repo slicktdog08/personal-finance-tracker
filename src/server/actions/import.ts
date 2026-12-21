@@ -16,7 +16,7 @@ import { dateToYearMonth } from "@/server/lib/period";
 import { categorize } from "@/server/lib/categorize";
 import { applyRules, loadRules } from "@/server/lib/rules";
 import { accountIdsByNumber, ensureAccounts } from "@/server/lib/account-aliases";
-import { TXN_CATEGORIES } from "@/constants/enums";
+import { BALANCE_SOURCES, TXN_CATEGORIES } from "@/constants/enums";
 import { parseRows, guessMapping, extract, buildBalanceSnapshots, last4 } from "@/server/lib/import-map";
 import type {
   PreviewResult,
@@ -202,6 +202,7 @@ export async function commitImport(
 
   // Record dated balance snapshots into the account_balances ledger. Idempotent per
   // (account, as-of date) — re-importing the same file won't pile up duplicate rows.
+  // A voided row counts as existing too, so a balance someone removed isn't brought back.
   let balancesRecorded = 0;
   for (const b of balances) {
     const acctId = acctMap.get(b.accountNumber);
@@ -217,6 +218,7 @@ export async function commitImport(
       balance: String(b.balance),
       asOf: b.asOf,
       note: b.note ?? `Imported from ${filename}`,
+      source: BALANCE_SOURCES.csv,
     });
     balancesRecorded++;
   }

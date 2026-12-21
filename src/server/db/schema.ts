@@ -378,11 +378,16 @@ export const accountBalances = mysqlTable(
     minPayment: decimal("min_payment", { precision: 10, scale: 2 }),
     asOf: date("as_of", { mode: "string" }).notNull(),
     note: varchar("note", { length: 255 }),
-    // null = entered by hand (or bank sync); see BALANCE_SOURCES for what an import writes.
+    // See BALANCE_SOURCES. null = recorded before sources were tracked: unknown.
     source: varchar("source", { length: 24 }),
     createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`),
+    // Rows are never deleted or overwritten. A voided one is skipped by every reader; if it was
+    // corrected or superseded, replacedById is the row that took its place (lib/balance-ledger.ts).
+    voidedAt: timestamp("voided_at"),
+    voidReason: varchar("void_reason", { length: 255 }),
+    replacedById: int("replaced_by_id"),
   },
-  (t) => [index("idx_ab_acct").on(t.accountId), index("idx_ab_date").on(t.asOf)],
+  (t) => [index("idx_ab_acct").on(t.accountId), index("idx_ab_date").on(t.asOf), index("idx_ab_replaced_by").on(t.replacedById)],
 );
 
 // Something owned that holds value but isn't money (a car, a house). Counts toward net worth,

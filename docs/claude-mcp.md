@@ -4,12 +4,12 @@ The app runs its own [MCP](https://modelcontextprotocol.io) server at `/api/mcp`
 Claude to it and you can talk about your actual numbers: "Can I afford this?", "How did this
 month go?", "What's my fastest path out of debt?"
 
-- **16 read tools:** snapshot, month summaries, spending and balance trends, debts and payoff
+- **17 read tools:** snapshot, month summaries, spending and balance trends, daily balance history, debts and payoff
   projections, card rebalancing, cash projection, budget, goals, transaction search, bank-sync
   status and pending charges.
-- **15 write tools that only add or edit, never delete:** categorizing, splits, bill links
+- **17 write tools that only add or edit, never delete:** categorizing, splits, bill links
   and statuses, goal contributions, budget lines, adding and editing transactions (notes
-  included), adding debt accounts, editing or archiving accounts, balances, and running a bank
+  included), adding debt accounts, editing or archiving accounts, recording, correcting or voiding balances, and running a bank
   sync.
   Claude has to say exactly what will change and wait for your OK.
 - **6 advisor-channel tools** the in-app [insights and chat](../planning/features/ai-advisor.md)

@@ -2,7 +2,8 @@
 
 import { db } from "@/server/db";
 import { budgets, budgetLines, periods, accountBalances } from "@/server/db/schema";
-import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { liveSnapshots } from "@/server/lib/balance-ledger";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import {
   BUDGET_MODES,
@@ -316,28 +317,12 @@ async function applyRebalance(
     return { ok: true, planned };
   }
   // The account's latest minimum wins over the copy taken when the line was added (see getBudgetView).
-  const [minSnap] =
-    target.accountId != null
-      ? await db
-          .select({ minPayment: accountBalances.minPayment })
-          .from(accountBalances)
-          .where(and(eq(accountBalances.accountId, target.accountId), isNotNull(accountBalances.minPayment)))
-          .orderBy(desc(accountBalances.asOf), desc(accountBalances.id))
-          .limit(1)
-      : [];
-  const min = toNum(minSnap?.minPayment) ?? toNum(target.minimum) ?? 0;
+  const snaps = target.accountId != null ? await liveSnapshots(eq(accountBalances.accountId, target.accountId)) : [];
+  const min = toNum(snaps.findLast((s) => s.minPayment != null)?.minPayment) ?? toNum(target.minimum) ?? 0;
   let planned = Math.max(min, round2(income - others));
   // Balance not passed in → look up the account's latest snapshot ourselves.
   let bal = targetBalance;
-  if (bal === undefined && target.accountId != null) {
-    const [snap] = await db
-      .select({ balance: accountBalances.balance })
-      .from(accountBalances)
-      .where(eq(accountBalances.accountId, target.accountId))
-      .orderBy(desc(accountBalances.asOf), desc(accountBalances.id))
-      .limit(1);
-    bal = toNum(snap?.balance);
-  }
+  if (bal === undefined && target.accountId != null) bal = toNum(snaps.at(-1)?.balance);
   if (bal != null && bal > 0) planned = Math.min(planned, Math.max(min, bal));
   await db.update(budgetLines).set({ planned: String(planned) }).where(eq(budgetLines.id, target.id));
   return { ok: true, planned };

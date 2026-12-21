@@ -1,10 +1,11 @@
 // Pure planning for the balance snapshots a statement import writes (no DB here, so the
 // rules are unit-testable). One snapshot per account per date:
 //   - a date nobody has recorded yet gets a new row;
-//   - a date already holding an imported row (source set) is refreshed with the new value, so
-//     re-importing a statement corrects it rather than being ignored;
-//   - a date holding a hand-entered or synced row (source null) is left alone.
-import { BALANCE_SOURCES, type BalanceSource } from "@/constants/enums";
+//   - a date already holding a statement row is refreshed with the new value (the old row is
+//     voided in favour of a new one), so re-importing a statement corrects it rather than being
+//     ignored;
+//   - a date holding any other row (hand-entered, synced, corrected, unknown) is left alone.
+import { BALANCE_SOURCES, STATEMENT_BALANCE_SOURCES, type BalanceSource } from "@/constants/enums";
 import type { DailyBalance, StatementBalance } from "@/server/lib/pdf/types";
 
 export interface BalancePoint {
@@ -68,15 +69,17 @@ export function statementPoints(
   return [...byDate.values()].sort((a, b) => a.asOf.localeCompare(b.asOf));
 }
 
+const fromStatement = (e: ExistingBalance) => STATEMENT_BALANCE_SOURCES.includes(e.source ?? "");
+
 export function planBalanceWrites(
   points: BalancePoint[],
   existing: ExistingBalance[],
 ): { inserts: BalancePoint[]; updates: { id: number; point: BalancePoint }[] } {
   const byDate = new Map<string, ExistingBalance>();
   for (const e of existing) {
-    // Several rows on one date can exist (hand-entered twice); any hand-entered row protects it.
+    // Several rows on one date can exist (hand-entered twice); any non-statement row protects it.
     const cur = byDate.get(e.asOf);
-    if (!cur || (cur.source != null && e.source == null)) byDate.set(e.asOf, e);
+    if (!cur || (fromStatement(cur) && !fromStatement(e))) byDate.set(e.asOf, e);
   }
   const inserts: BalancePoint[] = [];
   const updates: { id: number; point: BalancePoint }[] = [];
@@ -85,7 +88,7 @@ export function planBalanceWrites(
     if (!e) {
       inserts.push(p);
       byDate.set(p.asOf, { id: -1, asOf: p.asOf, balance: p.balance, source: p.source });
-    } else if (e.source != null && e.id > 0 && Math.abs(e.balance - p.balance) > 0.005) {
+    } else if (fromStatement(e) && e.id > 0 && Math.abs(e.balance - p.balance) > 0.005) {
       updates.push({ id: e.id, point: p });
     }
   }

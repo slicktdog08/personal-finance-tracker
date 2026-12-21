@@ -115,13 +115,13 @@ The app runs its own [MCP](https://modelcontextprotocol.io) server. You can conn
 claude.ai or Claude Code and have a real conversation about your actual numbers: "Can I afford
 this?", "How did this month go?", "What's my fastest path out of debt?"
 
-- **16 read tools:** snapshot, month summaries, spending and balance trends, debts and payoff
+- **17 read tools:** snapshot, month summaries, spending and balance trends, daily balance history, debts and payoff
   projections, card rebalancing, cash projection, budget, goals, transaction search, bank-sync
   status and pending charges.
-- **15 write tools that only add or edit, never delete:** categorize (one-off or with a saved
+- **17 write tools that only add or edit, never delete:** categorize (one-off or with a saved
   rule), split, link transactions to a bill, update bill status, add a goal contribution, adjust
   a budget line, set a debt target, add or edit a transaction (including its note), add a debt
-  account, edit or archive an account, record a balance, update the advisor profile, run a bank
+  account, edit or archive an account, record, correct or void a balance, update the advisor profile, run a bank
   sync. Claude has to tell you exactly what will change and wait for your OK.
 - **Built-in prompts:** `monthly_review`, `can_i_afford`, `debt_payoff_plan` and
   `budget_check_in`.

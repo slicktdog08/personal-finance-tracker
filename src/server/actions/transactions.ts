@@ -7,9 +7,10 @@ import { ensureAccounts } from "@/server/lib/account-aliases";
 import { revalidatePath } from "next/cache";
 import { dedupHash, type DedupParts } from "@/server/lib/dedup";
 import { normalizeMerchant } from "@/server/lib/merchant";
-import { DEFAULT_NEW_MONTH_STATUS, LIABILITY_ACCOUNT_TYPES } from "@/constants/enums";
+import { BALANCE_SOURCES, DEFAULT_NEW_MONTH_STATUS, LIABILITY_ACCOUNT_TYPES } from "@/constants/enums";
 import { createPeriod } from "@/server/actions/periods";
 import { addAccountBalance } from "@/server/actions/accounts";
+import { liveSnapshots } from "@/server/lib/balance-ledger";
 import type { AllocateResult } from "@/server/actions/cash";
 import { requireSession } from "@/server/auth/session";
 import { applyRules } from "@/server/lib/rules";
@@ -492,18 +493,8 @@ async function applyBalanceAdjustment(
     .where(eq(accounts.id, accountId))
     .limit(1);
   const isLiability = LIABILITY_ACCOUNT_TYPES.includes(acct[0]?.accountType ?? "");
-  const base = await db
-    .select({ balance: accountBalances.balance })
-    .from(accountBalances)
-    .where(
-      and(
-        eq(accountBalances.accountId, accountId),
-        lte(accountBalances.asOf, data.txnDate),
-      ),
-    )
-    .orderBy(desc(accountBalances.asOf), desc(accountBalances.id))
-    .limit(1);
-  const prev = base[0] ? Number(base[0].balance) : 0;
+  const base = (await liveSnapshots(and(eq(accountBalances.accountId, accountId), lte(accountBalances.asOf, data.txnDate)))).at(-1);
+  const prev = base ? Number(base.balance) : 0;
   const magnitude = Math.abs(data.amount);
   // Cash: Credit adds, Debit subtracts. Liability: inverted (owed balance).
   const addsToBalance =
@@ -515,6 +506,10 @@ async function applyBalanceAdjustment(
     next,
     data.txnDate,
     `Txn: ${data.description.trim().slice(0, 120)}`,
+    null,
+    null,
+    null,
+    BALANCE_SOURCES.transaction,
   );
 }
 

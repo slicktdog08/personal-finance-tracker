@@ -213,15 +213,27 @@ export const ACCOUNT_TYPES = ["Checking", "Savings", "Cash", "Retirement", "Inve
 export type AccountType = (typeof ACCOUNT_TYPES)[number];
 export const CASH_ACCOUNT_TYPES: readonly string[] = ["Checking", "Savings", "Cash"];
 
-// account_balances.source — where a snapshot came from. null = entered by hand (or bank sync).
-// Imported rows may be refreshed by re-importing the statement; hand-entered rows never are.
+// account_balances.source — where a snapshot came from. null = recorded before every writer set
+// this: unknown. Which source counts when a date has several: server/lib/balance-priority.ts.
+// Statement rows may be refreshed by re-importing the statement; the others never are.
 export const BALANCE_SOURCES = {
+  /** Typed in on Accounts, Debts or Cash. */
+  manual: "manual",
+  /** Recorded or corrected through the MCP advisor. */
+  advisor: "advisor",
+  /** Computed from a transaction entered with "adjust balance". */
+  transaction: "transaction",
+  /** Reported by the bank feed. */
+  sync: "sync",
+  /** A CSV's running-balance column. */
+  csv: "csv",
   /** A statement's opening or closing balance. */
   statement: "statement",
   /** An end-of-day balance read off a statement's running-balance column. */
   statementDaily: "statement-daily",
 } as const;
 export type BalanceSource = (typeof BALANCE_SOURCES)[keyof typeof BALANCE_SOURCES];
+export const STATEMENT_BALANCE_SOURCES: readonly string[] = [BALANCE_SOURCES.statement, BALANCE_SOURCES.statementDaily];
 // A physical-cash wallet (the "9999 Cash" account): no bank feed, every row is hand-entered,
 // and its spending is funded by withdrawals from the accounts above. Being a TYPE rather than a
 // hardcoded account number means a second wallet (Apple Cash, a spouse's cash) just works.

@@ -39,7 +39,7 @@ interface RunDetails {
       promoted: number;
       expired: number;
       softDupes: { date: string; amount: number; direction: string; description: string; existingId: number; existingDescription: string }[];
-      balance: { recorded: boolean; value: number | null; field: string | null } | null;
+      balance: { recorded: boolean; value: number | null; field: string | null; held?: boolean } | null;
       error: string | null;
       skipped: string | null;
     }[];
@@ -146,6 +146,7 @@ function RunRows({ r, took, isOpen, onToggle }: { r: RunView; took: string; isOp
                         <span className="text-fg-2">
                           {" "}
                           {a.range && `[${a.range.startDate} → ${a.range.endDate}]`} fetched {a.fetched}, +{a.inserted}, ~{a.updated} ({a.promoted} posted), −{a.expired}
+                          {a.balance?.held && " · balance not recorded (corrected or removed by hand today)"}
                           {a.balance?.recorded && a.balance.value != null && ` · balance ${formatMoney(a.balance.value)} (${a.balance.field})`}
                         </span>
                       )}
