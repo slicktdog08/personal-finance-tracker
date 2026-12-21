@@ -103,7 +103,7 @@ export async function moveAccountBalances(
 export async function createLiabilityAccount(
   name: string,
   accountType: "Credit" | "Loan",
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; id?: number }> {
   await requireSession();
   const trimmed = name.trim();
   if (!trimmed) return { ok: false, error: "Enter a name" };
@@ -136,9 +136,12 @@ export async function createLiabilityAccount(
     if (!taken.length) billId = bill[0].id;
   }
 
-  await db.insert(accounts).values({ accountNumber: acctNum, label: trimmed, accountType, billId });
+  const [{ id }] = await db
+    .insert(accounts)
+    .values({ accountNumber: acctNum, label: trimmed, accountType, billId })
+    .$returningId();
   revalidateLedger();
-  return { ok: true };
+  return { ok: true, id };
 }
 
 // Record a dated snapshot. Cash accounts pass only balance; liabilities also pass creditLimit

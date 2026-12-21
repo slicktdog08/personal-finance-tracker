@@ -7,7 +7,10 @@ month go?", "What's my fastest path out of debt?"
 - **16 read tools:** snapshot, month summaries, spending and balance trends, debts and payoff
   projections, card rebalancing, cash projection, budget, goals, transaction search, bank-sync
   status and pending charges.
-- **10 write tools that only add or edit, never delete** (including running a bank sync).
+- **15 write tools that only add or edit, never delete:** categorizing, splits, bill links
+  and statuses, goal contributions, budget lines, adding and editing transactions (notes
+  included), adding debt accounts, editing or archiving accounts, balances, and running a bank
+  sync.
   Claude has to say exactly what will change and wait for your OK.
 - **6 advisor-channel tools** the in-app [insights and chat](../planning/features/ai-advisor.md)
   routine uses to read its inbox and write its own notes back; they never touch financial

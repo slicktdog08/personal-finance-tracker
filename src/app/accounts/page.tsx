@@ -108,6 +108,26 @@ export default async function AccountsPage() {
     toNum(a.values.find((v) => !date || v.asOf <= date)?.value ?? null);
   const assetsAt = (date?: string) => assets.reduce((s, a) => s + (assetValueAsOf(a, date) ?? 0), 0);
   const netAt = (date?: string) => cashAt(date) + retirementAt(date) + assetsAt(date) - owedAt(date);
+  // Archived assets (sold, written off) count toward net worth like archived accounts do — by their
+  // last recorded value, usually $0 — but leave the Assets list for the Archived card.
+  const activeAssets = assets.filter((a) => a.active);
+  const archivedAssets = assets.filter((a) => !a.active);
+  const activeAssetsTotal = activeAssets.reduce((s, a) => s + (assetValueAsOf(a) ?? 0), 0);
+  const assetRow = (a: (typeof assets)[number]) => (
+    <AssetCard
+      key={a.id}
+      archived={!a.active}
+      asset={{
+        id: a.id,
+        name: a.name,
+        kind: a.kind,
+        purchasePrice: a.purchasePrice,
+        acquiredOn: a.acquiredOn,
+        notes: a.notes,
+        values: a.values.map((v) => ({ id: v.id, value: v.value, asOf: v.asOf, note: v.note })),
+      }}
+    />
+  );
   const cashOnHand = cashAt();
   const owed = owedAt();
   const retirementTotal = retirementAt();
@@ -288,27 +308,18 @@ export default async function AccountsPage() {
         </Card>
       )}
 
-      <Card title="Assets" meta={assets.length ? `${assets.length} · ${wholeUsd.format(assetsTotal)}` : undefined}>
-        {assets.map((a) => (
-          <AssetCard
-            key={a.id}
-            asset={{
-              id: a.id,
-              name: a.name,
-              kind: a.kind,
-              purchasePrice: a.purchasePrice,
-              acquiredOn: a.acquiredOn,
-              notes: a.notes,
-              values: a.values.map((v) => ({ id: v.id, value: v.value, asOf: v.asOf, note: v.note })),
-            }}
-          />
-        ))}
-        {assets.length === 0 && (
+      <Card title="Assets" meta={activeAssets.length ? `${activeAssets.length} · ${wholeUsd.format(activeAssetsTotal)}` : undefined}>
+        {activeAssets.map(assetRow)}
+        {activeAssets.length === 0 && (
           <EmptyState
             compact
             icon="car"
             title="No assets yet"
-            body="Add a car, a house or anything else worth money. Its value counts toward net worth, not cash on hand."
+            body={
+              archivedAssets.length
+                ? "Every asset is archived — they're in the Archived card below."
+                : "Add a car, a house or anything else worth money. Its value counts toward net worth, not cash on hand."
+            }
           />
         )}
       </Card>
@@ -332,8 +343,13 @@ export default async function AccountsPage() {
       )}
 
       {/* Cards and loans archive from Debts (their edit home); here they're read-only rows. */}
-      <ArchivedSection count={archived.length}>
+      <ArchivedSection
+        count={archived.length + archivedAssets.length}
+        noun={!archivedAssets.length ? "account" : !archived.length ? "asset" : "item"}
+        blurb={archivedAssets.length ? "Paid off, closed or sold — kept for history." : undefined}
+      >
         <div>{archived.map((a) => (isLiability(a.accountType) ? liabilityRow(a) : card(a)))}</div>
+        {archivedAssets.length > 0 && <div>{archivedAssets.map((a) => assetRow(a))}</div>}
       </ArchivedSection>
     </div>
   );
