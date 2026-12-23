@@ -27,19 +27,25 @@ URL-driven** so month switching re-renders every widget with no client state; (2
   (`monthlyInterest`), min payments. Cards only render when such accounts exist.
 - **Bill stats** (this month) — from `getInstances(selected.id)`: billed = Σ instance amount, paid =
   Σ where status is settled (from `statusConfig`), outstanding = billed − paid.
-- **Income vs outgoing** — `getCashflowByPeriod()` groups `transactions` by period + direction,
-  `SUM(amount)`, **excluding Transfer**; Net = income − outgoing.
+- **Income vs outgoing** — `getCashflowByPeriod()` builds per-category nets (debits − credits)
+  per month, leaving out money that only moves (`NON_SPENDING_CATEGORIES`, decision D10).
+  **Outgoing = the sum of the month's category chart; income = every category that netted in your
+  favor.** Net = income − outgoing. Debt payments are shown on their own line under the bars
+  (`getDebtRepaymentSummary`): paid, of which covered this month's card charges / paid down
+  earlier balances. Vital signs and "This year" read the same flows.
 - **Status donut** — instance counts per status, colored from config; center = % settled.
 - **Spend by category** — `getCategorySpend(label)`, top 10; rows link into filtered
   `/transactions`.
 - **Highest spending / deposits / recent** — `getTopTransactions` / `getTopDeposits`
-  (exclude transfers) / `getRecentTransactions` (does **not** exclude transfers).
+  (spending rows only: no transfers, debt payments, investing or savings) /
+  `getRecentTransactions` (everything, moves included).
 
 ### Key rule: never `SUM(net_amount)`
 Every row normalizes to **`amount` (positive magnitude) + `direction`**; `net_amount` is
 unreliable (see [../design/07-decisions.md](../design/07-decisions.md) D5). Spend is
 `CASE WHEN direction='Debit' THEN amount ELSE -amount END` (so refunds subtract; categories netting
-≤0 drop via `HAVING`). Cashflow sums `amount` grouped by direction. `net_amount` is selected in the
+≤0 drop out of the chart and count as income). Cashflow is derived from those same nets
+(`flowFromCategoryNets`), never from a separate sum by direction. `net_amount` is selected in the
 transactions *list* query but never aggregated.
 
 ## The charts
@@ -61,7 +67,8 @@ requires ≥2 non-null points. `shortMonthLabel` gives `Apr '24` axis labels.
   literal).
 - **Historical as-of**: balance cards show "—" when no snapshot exists ≤ month-end (all current
   snapshots are recent, so only recent months light up).
-- **Transfers excluded** from cashflow/category/top-spend/deposit — but **not** recent.
+- **Money that only moves is excluded** from cashflow/category/top-spend/deposit and the pending
+  total — but **not** recent. That is transfers, debt payments, investing and savings.
 - **Loan balances clamped ≥0**; a category netting ≤0 disappears from Spend-by-category.
 - DB not set up / no periods → `SetupNotice` / "run npm run seed".
 

@@ -36,6 +36,7 @@ import {
   getCashflowByPeriod,
   getCategorySpend,
   getCategorySpendByPeriods,
+  getDebtRepaymentSummary,
   getCategoryRows,
   getCashOnHand,
   getLiabilityAccounts,
@@ -70,6 +71,7 @@ import { ensureCurrentPeriods } from "@/server/periods";
 import { formatMoney, toNum } from "@/server/lib/money";
 import { monthlyInterest } from "@/server/lib/debt";
 import { computeVitals, yearToDate } from "@/server/lib/dashboard-vitals";
+import { isNonSpendingCategory } from "@/server/lib/spending";
 import { spendingPower } from "@/server/lib/spending-power";
 import { windowStartLabel } from "@/server/lib/trends";
 import { countNewInsights, latestCheckin, listInsights } from "@/server/lib/advisor/store";
@@ -218,6 +220,8 @@ export default async function DashboardPage({
     .map((p) => p.label)
     .reverse();
   const earlierSpend = await getCategorySpendByPeriods(trendLabels.filter((l) => l !== selected.label));
+  // Payments to cards and loans: never spending, so shown beside In / Out rather than inside Out.
+  const debtRepayment = await getDebtRepaymentSummary(selected.label);
   const spendByMonth = trendLabels.map((l) => (l === selected.label ? catSpend : (earlierSpend.get(l) ?? [])));
   const activeGoals = goals.filter((g) => g.status !== "archived");
   // Cash projection needs a budget AND a recorded cash balance; shown only while the month is
@@ -459,7 +463,10 @@ export default async function DashboardPage({
 
   const selPretty = prettyPeriod(selected.year, selected.month);
 
-  const pendingDebits = pendingTxns.filter((t) => t.direction === "Debit").reduce((s, t) => s + (toNum(t.amount) ?? 0), 0);
+  // Pending SPENDING: a pending transfer or card payment is money moving, not a charge.
+  const pendingDebits = pendingTxns
+    .filter((t) => t.direction === "Debit" && !isNonSpendingCategory(t.category) && t.transferPartnerId == null)
+    .reduce((s, t) => s + (toNum(t.amount) ?? 0), 0);
   const pendingCredits = pendingTxns.filter((t) => t.direction === "Credit").reduce((s, t) => s + (toNum(t.amount) ?? 0), 0);
 
   // ---- Today's band: safe to spend + the next week (current month only, needs a projection) ----
@@ -1068,6 +1075,24 @@ export default async function DashboardPage({
               <Money value={income - outgoing} sign="always" kind={income - outgoing >= 0 ? "income" : "over"} className="text-lg font-semibold" />
             </div>
           </div>
+        )}
+        {/* Debt payments sit outside In / Out: the purchases they settle were counted when made. */}
+        {debtRepayment.paid > 0 && (
+          <p className="text-xs text-fg-3">
+            <Money value={debtRepayment.paid} kind="neutral" /> to cards and loans, not counted in Out
+            {debtRepayment.coveredCharges > 0 && (
+              <>
+                {" · "}
+                <Money value={debtRepayment.coveredCharges} kind="neutral" /> covered this month&apos;s card charges
+              </>
+            )}
+            {debtRepayment.paydown > 0 && (
+              <>
+                {" · "}
+                <Money value={debtRepayment.paydown} kind="neutral" /> paid down earlier balances
+              </>
+            )}
+          </p>
         )}
 
         {/* Bills — every status as one segmented bar. */}

@@ -30,6 +30,9 @@ export function BudgetPanel({ view, periodLabel, pretty }: { view: BudgetView | 
   const planned = spendable.reduce((s, l) => s + l.planned, 0);
   const actual = spendable.reduce((s, l) => s + l.actual, 0);
   const savings = view.lines.filter((l) => l.kind === "savings").reduce((s, l) => s + l.planned, 0);
+  // Left with no envelope counting it (unbudgeted categories, unlinked debt payments): not part
+  // of plan vs. actual, so it is named beside the bar instead of hidden.
+  const outsidePlan = view.unplannedSpend.total + view.unassignedDebtPayments;
   const target = view.lines.find((l) => l.isTarget) ?? null;
   const over = view.lines
     .filter((l) => l.kind !== "debt" && l.actual > l.planned)
@@ -42,6 +45,7 @@ export function BudgetPanel({ view, periodLabel, pretty }: { view: BudgetView | 
           <span className="font-semibold tabular-nums">{formatMoney(actual)}</span>{" "}
           <span className="text-fg-3">
             of {formatMoney(planned)} planned{savings > 0 && <> · {formatMoney(savings)} to savings</>}
+            {outsidePlan > 0.5 && <> · {formatMoney(outsidePlan)} outside the plan</>}
           </span>
         </span>
         <span className={`tabular-nums font-medium ${actual > planned ? "text-over" : "text-fg-2"}`}>

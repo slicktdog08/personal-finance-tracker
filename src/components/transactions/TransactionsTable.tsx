@@ -77,6 +77,11 @@ export interface TxSummary {
   sumDebit: number;
   sumCredit: number;
   sumNet: number;
+  /**
+   * Transfers and debt payments sent, which In / Out / Net leave out when the list isn't narrowed
+   * to a category, search, account or bill-linked rows (see getTransactionsPage). 0 otherwise.
+   */
+  sumMoved?: number;
 }
 
 // The kit's dashed "Pending" badge. The pending tray (Notice) above the table offers to merge a
@@ -768,6 +773,11 @@ function TransactionsTableImpl({
             <span className="text-fg-3">
               Net <Money value={summary.sumNet} className="font-semibold" />
             </span>
+            {(summary.sumMoved ?? 0) > 0 && (
+              <span className="text-fg-3" title="Transfers between your accounts, card and loan payments, investing and savings. Not spending or income, so not in In / Out / Net.">
+                Moved <Money value={summary.sumMoved ?? 0} kind="muted" />
+              </span>
+            )}
           </span>
         )}
       </div>

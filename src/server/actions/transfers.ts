@@ -2,9 +2,10 @@
 
 import { db } from "@/server/db";
 import { transactions, transferDismissals } from "@/server/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireSession } from "@/server/auth/session";
+import { isNonSpendingCategory } from "@/server/lib/spending";
 
 function refresh() {
   revalidatePath("/transfers");
@@ -25,7 +26,18 @@ async function partnerOf(id: number): Promise<number | null> {
 export async function linkTransfer(aId: number, bId: number): Promise<void> {
   await requireSession();
   if (aId === bId) return;
-  const [oldA, oldB] = await Promise.all([partnerOf(aId), partnerOf(bId)]);
+  const [oldA, oldB, cats] = await Promise.all([
+    partnerOf(aId),
+    partnerOf(bId),
+    db.select({ id: transactions.id, category: transactions.category }).from(transactions).where(inArray(transactions.id, [aId, bId])),
+  ]);
+  // A side already filed under a category that only moves money (Debt Repayment on the checking
+  // leg of a card payment, Investing, Savings) keeps it: it is excluded from spending either way,
+  // and overwriting it with Transfer dropped the payment out of the debt-repayment figures.
+  const categoryFor = (id: number) => {
+    const current = cats.find((c) => c.id === id)?.category ?? null;
+    return isNonSpendingCategory(current) ? current! : "Transfer";
+  };
   await db.transaction(async (tx) => {
     // Break any pre-existing links so we don't leave dangling partners.
     if (oldA && oldA !== bId)
@@ -34,11 +46,11 @@ export async function linkTransfer(aId: number, bId: number): Promise<void> {
       await tx.update(transactions).set({ transferPartnerId: null }).where(eq(transactions.id, oldB));
     await tx
       .update(transactions)
-      .set({ transferPartnerId: bId, category: "Transfer", categoryRuleId: null })
+      .set({ transferPartnerId: bId, category: categoryFor(aId), categoryRuleId: null })
       .where(eq(transactions.id, aId));
     await tx
       .update(transactions)
-      .set({ transferPartnerId: aId, category: "Transfer", categoryRuleId: null })
+      .set({ transferPartnerId: aId, category: categoryFor(bId), categoryRuleId: null })
       .where(eq(transactions.id, bId));
   });
   refresh();

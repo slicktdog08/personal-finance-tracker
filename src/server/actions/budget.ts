@@ -14,6 +14,7 @@ import {
 } from "@/constants/enums";
 import type { PlannedLine } from "@/server/lib/budget";
 import { round2, absorbDelta } from "@/server/lib/budget";
+import { isNonSpendingCategory } from "@/server/lib/spending";
 import { toNum } from "@/server/lib/money";
 import { requireSession } from "@/server/auth/session";
 import { getBudgetView } from "@/server/queries";
@@ -178,6 +179,12 @@ export async function addBudgetLine(
   if (planned == null || planned < 0) return { ok: false, error: "Planned amount can't be negative." };
   if (input.kind === "debt" && input.accountId == null)
     return { ok: false, error: "Pick which debt this line is for." };
+  // An everyday envelope measures spending. Money that only moves (transfers, debt repayment,
+  // investing, savings) is never spending, so such an envelope could only ever read $0 — and a
+  // Debt Repayment one would sit beside the debt lines that are the real plan for it.
+  const lineCategory = input.kind === "category" ? input.category ?? label : null;
+  if (isNonSpendingCategory(lineCategory))
+    return { ok: false, error: `${lineCategory} isn't spending, so it can't have an everyday envelope. Use a debt or savings line instead.` };
 
   // No two lines may measure the same thing — the actual would be counted twice.
   // Savings lines are told apart by the goal they fund (several share the Savings category).

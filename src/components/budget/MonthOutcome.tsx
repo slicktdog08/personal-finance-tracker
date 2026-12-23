@@ -45,6 +45,8 @@ export function MonthOutcome({
     { label: "Envelopes over plan", value: -o.everyday.overspent },
     ...(o.unplanned.total > 0.5 ? [{ label: "Spending with no envelope", value: -o.unplanned.total }] : []),
     ...(Math.abs(o.debt.variance) >= 0.5 ? [{ label: o.debt.variance >= 0 ? "Debt paid under plan" : "Debt paid beyond plan", value: o.debt.variance }] : []),
+    // Payments filed as Debt Repayment but linked to no bill: no debt line counted them, the cash left anyway.
+    ...((o.debt.unassigned ?? 0) > 0.5 ? [{ label: "Debt payments not linked to a bill", value: -(o.debt.unassigned ?? 0) }] : []),
     { label: "Left over", value: o.leftover, strong: true },
     ...(o.debt.interest > 0 ? [{ label: "Interest charged on debt", value: -o.debt.interest }] : []),
     ...(o.debt.rewards > 0 ? [{ label: "Rewards & credits", value: o.debt.rewards }] : []),
