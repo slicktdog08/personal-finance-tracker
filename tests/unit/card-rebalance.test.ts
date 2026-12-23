@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { cardRebalance, cardRebalanceFrom, type CardRebalanceInput } from "@/server/lib/card-rebalance";
+import { cardRebalance, cardRebalanceFrom, rebalancePlans, type CardRebalanceInput } from "@/server/lib/card-rebalance";
 
 const card = (over: Partial<CardRebalanceInput>): CardRebalanceInput => ({
   accountId: 1,
@@ -220,5 +220,43 @@ describe("cardRebalance", () => {
       assert.equal(r.rows[0].balance, 0);
       assert.equal(r.rows[0].bankBalance, null);
     });
+  });
+});
+
+describe("cardRebalance — the plan is 'paid' by payoff, not by gross payments", () => {
+  // Card started the month at $1,000 with a $500 payoff planned.
+  const plan = { planned: 500, apr: null as number | null };
+
+  test("paying back exactly what was charged does not flip the card to its post-payoff target", () => {
+    // Charged $600, paid $600: balance back at $1,000. Gross payments (600) reach the plan (500),
+    // but none of it was payoff.
+    const r = cardRebalance([card({ start: 1000, balance: 1000, plan: { ...plan, paid: 600, payoff: 0 } })]);
+    assert.equal(r.rows[0].planPaid, false);
+    assert.equal(r.rows[0].target, 1000);
+    assert.equal(r.owe, 0);
+  });
+
+  test("once the payoff itself reaches the plan, later charges show against the plan's balance", () => {
+    // Paid $500 of payoff (balance 500), then charged $80.
+    const r = cardRebalance([card({ start: 1000, balance: 580, plan: { ...plan, paid: 500, payoff: 500 } })]);
+    assert.equal(r.rows[0].planPaid, true);
+    assert.equal(r.rows[0].target, 500);
+    assert.equal(r.owe, 80);
+  });
+
+  test("with no payoff figure the gross payments still decide, as before", () => {
+    const r = cardRebalance([card({ start: 1000, balance: 500, plan: { ...plan, paid: 500 } })]);
+    assert.equal(r.rows[0].planPaid, true);
+  });
+
+  test("rebalancePlans carries a debt line's actual through as the payoff", () => {
+    const r = cardRebalanceFrom(
+      [{ id: 1, label: "Card A", institution: null, accountNumber: "0001", accountType: "Credit", active: true, balance: 1000, asOf: "2026-10-10" }],
+      new Map([[1, { balance: 1000, asOf: "2026-09-30" }]]),
+      [],
+      rebalancePlans([{ kind: "debt", accountId: 1, planned: 500, paid: 600, actual: 0, apr: null }]),
+    );
+    assert.equal(r.rows[0].planPaid, false);
+    assert.equal(r.owe, 0);
   });
 });

@@ -617,3 +617,91 @@ describe("planMonth — the fixed budgeted path", () => {
     assert.equal(by.get("2026-10-09"), round2(5000 - 1410 + 3000.01 - 50 - daily * 9));
   });
 });
+
+describe("projectCash — card purchases not yet paid back", () => {
+  // One everyday envelope of $1,000 and a card planned to be paid down by $500. Anchored mid-month.
+  const run = (cashNow: number, envelopeActual: number, debt: Partial<ProjectionLine>) =>
+    projectCash({
+      asOf: "2026-09-15",
+      cashNow,
+      segments: [
+        september({
+          paydays: [],
+          lines: [
+            cat(1, 1000, envelopeActual),
+            { id: 2, kind: "debt", label: "Card A", planned: 500, actual: 0, accountId: 9, ...debt },
+          ],
+        }),
+      ],
+      debts: [{ accountId: 9, label: "Card A", balance: 2000, apr: 24 }],
+    });
+
+  test("$800 put on the card ends the month where $800 paid from checking does", () => {
+    // Paid from checking: the cash is already gone, the envelope shows $800 spent.
+    const fromChecking = run(4200, 800, {});
+    // Put on the card and not paid back: cash untouched, the same $800 spent in the envelope.
+    const onCard = run(5000, 800, { charged: 800, unrepaid: 800 });
+    assert.equal(onCard.envelope.endBalance, fromChecking.envelope.endBalance);
+    assert.equal(onCard.envelope.endBalance, 3500); // 5000 − 800 card − 500 payoff − 200 left to spend
+  });
+
+  test("the card's payment is the planned payoff plus the charges still to cover", () => {
+    const r = run(5000, 800, { charged: 800, unrepaid: 800 });
+    const debt = r.events.filter((e) => e.kind === "debt");
+    assert.deepEqual(debt.map((e) => e.amount), [-1300]);
+  });
+
+  test("charges already paid back add nothing", () => {
+    // Charged $800, paid $800 beyond the minimum: nothing unrepaid, payoff still owed in full.
+    const r = run(4200, 800, { charged: 800, unrepaid: 0 });
+    assert.deepEqual(r.events.filter((e) => e.kind === "debt").map((e) => e.amount), [-500]);
+  });
+
+  test("a sheet 'paid' mark already nets the month's charges, so they aren't added twice", () => {
+    const r = projectCash({
+      asOf: "2026-09-15",
+      cashNow: 5000,
+      segments: [
+        september({
+          paydays: [],
+          bills: [{ id: 1, name: "Card A", amount: 900, dueDay: 20, paid: true, lineId: null, accountId: 9 }],
+          lines: [{ id: 2, kind: "debt", label: "Card A", planned: 500, actual: 0, accountId: 9, charged: 800, unrepaid: 800 }],
+        }),
+      ],
+      debts: [],
+    });
+    // The mark says $900 went to the card; $800 of it covered the charges, $100 is payoff: $400 to go.
+    assert.deepEqual(r.events.filter((e) => e.kind === "debt").map((e) => e.amount), [-400]);
+  });
+
+  test("the fixed plan path ignores what was charged, like every other actual", () => {
+    const seg = september({
+      paydays: [],
+      lines: [cat(1, 1000, 800), { id: 2, kind: "debt", label: "Card A", planned: 500, actual: 0, accountId: 9, charged: 800, unrepaid: 800 }],
+    });
+    assert.equal(planMonth(seg, 5000).endBalance, 3500); // 5000 − 1000 envelope − 500 payoff
+  });
+});
+
+describe("projectCash — bills an envelope covers", () => {
+  test("billsInLines totals every covered bill, paid or not; paidBillsInLines only the paid ones", () => {
+    const r = projectCash({
+      asOf: "2026-09-10",
+      cashNow: 5000,
+      segments: [
+        september({
+          paydays: [],
+          bills: [
+            { id: 1, name: "Rent", amount: 1200, dueDay: 1, paid: true, lineId: 1, accountId: null },
+            { id: 2, name: "Power", amount: 90, dueDay: 25, paid: false, lineId: 1, accountId: null },
+            { id: 3, name: "No envelope", amount: 40, dueDay: 25, paid: false, lineId: null, accountId: null },
+          ],
+          lines: [cat(1, 1500, 1260)],
+        }),
+      ],
+      debts: [],
+    });
+    assert.equal(r.months[0].billsInLines, 1290);
+    assert.equal(r.months[0].paidBillsInLines, 1200);
+  });
+});

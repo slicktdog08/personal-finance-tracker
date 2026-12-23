@@ -10,8 +10,11 @@
 //   − unplanned                spending in categories with no envelope
 //   + debt variance            Σ (due − paid toward each debt line): under-paying a debt frees
 //                              cash, paying extra beyond the plan uses it
+//   − unassigned debt          debt payments no line could claim (not linked to a bill): the cash
+//                              left all the same
 //   = leftover                 cash the month didn't use, beyond the savings line
-//   − interest + rewards       what carrying the cards cost (rewards/cashback net against it)
+//   − interest + rewards       what carrying the cards cost (rewards/cashback net against it) —
+//                              only the part no envelope already counted (see carryCostForPeriod)
 //   = outcome
 //
 // "By the balances" is the reality check: what cash on hand and debt actually did. The two can
@@ -41,6 +44,8 @@ export interface OutcomeInput {
   /** Interest charged on liabilities this month, and rewards/cashback credited to them. */
   interest: number;
   rewards: number;
+  /** Debt Repayment payments linked to no bill, so no debt line counted them. */
+  unassignedDebt?: number;
   cash: { start: number | null; end: number | null };
   debt: { start: number | null; end: number | null };
 }
@@ -67,6 +72,8 @@ export interface BudgetOutcome {
     paidTotal: number;
     /** Σ (due − paid toward): + = paid less than planned, − = paid extra. */
     variance: number;
+    /** Payments no line claimed; already taken out of `leftover`. Absent on reports frozen before it existed. */
+    unassigned?: number;
     lines: OutcomeLine[];
     interest: number;
     rewards: number;
@@ -106,7 +113,8 @@ export function budgetOutcome(i: OutcomeInput): BudgetOutcome {
   });
   const debtVariance = sum(debts.map((l) => l.variance));
 
-  const leftover = round2(unallocated + incomeVariance + swept - overspent - i.unplanned.total + debtVariance);
+  const unassignedDebt = Math.max(0, round2(i.unassignedDebt ?? 0));
+  const leftover = round2(unallocated + incomeVariance + swept - overspent - i.unplanned.total + debtVariance - unassignedDebt);
   const outcome = round2(leftover - i.interest + i.rewards);
 
   const cashChange = i.cash.start != null && i.cash.end != null ? round2(i.cash.end - i.cash.start) : null;
@@ -131,6 +139,7 @@ export function budgetOutcome(i: OutcomeInput): BudgetOutcome {
       paidToward: sum(debts.map((l) => l.actual)),
       paidTotal: sum(debtLines.map((l) => l.paid ?? l.actual)),
       variance: debtVariance,
+      unassigned: unassignedDebt,
       lines: debts,
       interest: round2(i.interest),
       rewards: round2(i.rewards),
@@ -153,6 +162,7 @@ export function outcomeFromView(v: {
   lines: { kind: string; label: string; planned: number; actual: number; due: number; paid: number }[];
   unplannedSpend: OutcomeInput["unplanned"];
   carryCost: { interest: number; rewards: number };
+  unassignedDebtPayments?: number;
   cash: { start: number | null; now: number | null };
   debtTotals: { start: number | null; end: number | null };
 }): BudgetOutcome {
@@ -164,6 +174,7 @@ export function outcomeFromView(v: {
     unplanned: v.unplannedSpend,
     interest: v.carryCost.interest,
     rewards: v.carryCost.rewards,
+    unassignedDebt: v.unassignedDebtPayments,
     cash: { start: v.cash.start, end: v.cash.now },
     debt: v.debtTotals,
   });

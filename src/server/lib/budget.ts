@@ -157,9 +157,9 @@ export function buildSnowballPlan(input: {
   const target = ordered.find(isSnowballDebt) ?? null;
 
   const spendingPlanned = round2(input.spending.reduce((s, r) => s + r.planned, 0));
-  const minimumsPlanned = round2(
-    ordered.reduce((s, d) => s + (d.balance > 0 ? d.minPayment ?? 0 : 0), 0),
-  );
+  // A debt never needs more than it owes: a $20 balance with a $35 minimum plans $20.
+  const minOf = (d: DebtInput) => Math.min(d.minPayment ?? 0, Math.max(0, d.balance));
+  const minimumsPlanned = round2(ordered.reduce((s, d) => s + minOf(d), 0));
   const savingsPlanned = Math.max(0, round2(input.savings ?? 0));
   const leftover = round2(input.income - spendingPlanned - minimumsPlanned - savingsPlanned);
   const extra = Math.max(0, leftover);
@@ -172,7 +172,7 @@ export function buildSnowballPlan(input: {
   let pool = extra;
   for (const d of ordered) {
     if (d.balance <= 0) continue;
-    const min = d.minPayment ?? 0;
+    const min = minOf(d);
     const room = isSnowballDebt(d) ? Math.max(0, d.balance - min) : 0;
     const take = Math.min(pool, room);
     pool = round2(pool - take);

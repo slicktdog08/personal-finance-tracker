@@ -83,6 +83,13 @@ export interface ProjectionLine {
    * so a "paid" bill mark (gross) has to be netted the same way before it counts as covered.
    */
   charged?: number;
+  /**
+   * Debt lines: the part of `charged` no payment has covered yet (charged − rebalance). Those
+   * purchases are already inside their category lines' `actual`, so the envelopes no longer
+   * spread them — but the cash to pay the card back has not left. It is scheduled with the
+   * line's payment; without it, money spent on a card simply vanished from the forecast.
+   */
+  unrepaid?: number;
 }
 
 export interface ProjectionDebt {
@@ -164,6 +171,8 @@ export interface MonthResult {
   observedSpend: number;
   categoryActual: number;
   paidBillsInLines: number;
+  /** Every bill a category line covers this month, paid or not — the once-a-month part of the plan. */
+  billsInLines: number;
   elapsedDays: number;
   /** False when the month had no spending to measure, so `spread*` fell back to the envelope. */
   pacedFromHistory: boolean;
@@ -295,6 +304,7 @@ export function projectCash(input: CashProjectionInput): CashProjection {
     // Bills: every unpaid one leaves in full on its due day; a covering line's remaining shrinks.
     const unbudgetedBills: { name: string; amount: number; date: string }[] = [];
     let paidBillsInLines = 0;
+    let billsInLines = 0;
     const debtBillByAccount = new Map<number, ProjectionBill>();
     for (const b of seg.bills) {
       if (b.accountId != null) {
@@ -302,6 +312,7 @@ export function projectCash(input: CashProjectionInput): CashProjection {
         continue;
       }
       if (b.amount <= 0) continue;
+      if (b.lineId != null && remaining.has(b.lineId)) billsInLines = round2(billsInLines + b.amount);
       if (b.paid) {
         // Already paid, so it is NOT a future event — but its money IS inside the covering line's
         // `actual`, and `actual` is what the pace rate is measured from. A bill is a once-a-month
@@ -321,13 +332,20 @@ export function projectCash(input: CashProjectionInput): CashProjection {
       else unbudgetedBills.push({ name: b.name, amount: round2(b.amount), date });
     }
 
-    // Debt lines: one payment of what the plan still owes, honoring linked payments and paid marks.
+    // Debt lines: one payment of what the plan still owes, honoring linked payments and paid marks,
+    // PLUS whatever was charged to the card this month and not paid back yet. The envelopes count
+    // a card purchase as spent the day it is made, so they stop spreading it; the cash leaves when
+    // the card is paid. Scheduling only `planned − payoff` left that cash in the forecast forever.
+    // A sheet "paid" mark is gross and already netted against the month's charges, so when IT is
+    // what covers the plan the unrepaid charges are inside it and must not be added again.
     let debtPayments = 0;
     for (const l of seg.lines) {
       if (l.kind !== "debt" || l.accountId == null) continue;
       const bill = debtBillByAccount.get(l.accountId);
-      const covered = Math.max(l.actual, bill && bill.paid ? bill.amount - Math.max(0, l.charged ?? 0) : 0);
-      const owed = Math.max(0, round2(l.planned - covered));
+      const sheetCovered = bill && bill.paid ? bill.amount - Math.max(0, l.charged ?? 0) : 0;
+      const covered = Math.max(l.actual, sheetCovered);
+      const unrepaid = sheetCovered > l.actual ? 0 : Math.max(0, l.unrepaid ?? 0);
+      const owed = round2(Math.max(0, l.planned - covered) + unrepaid);
       if (owed <= 0) continue;
       const due = bill && !bill.paid ? dueDate(bill.dueDay) : null;
       const date = due ? schedule(due, seg.end) : seg.end;
@@ -395,6 +413,7 @@ export function projectCash(input: CashProjectionInput): CashProjection {
       observedSpend,
       categoryActual,
       paidBillsInLines,
+      billsInLines,
       elapsed,
       hasPace,
       paceDaily,
@@ -480,6 +499,7 @@ export function projectCash(input: CashProjectionInput): CashProjection {
     observedSpend: si.observedSpend,
     categoryActual: si.categoryActual,
     paidBillsInLines: si.paidBillsInLines,
+    billsInLines: si.billsInLines,
     elapsedDays: si.elapsed,
     pacedFromHistory: si.hasPace,
     paceWeight: round2(si.hasPace ? Math.min(1, si.elapsed / PACE_TRUST_DAYS) : 0),
@@ -596,7 +616,7 @@ export function planMonth(seg: MonthSegment, startCash: number): CashPlan {
         observedDeposits: [],
         pending: [],
         bills: seg.bills.map((b) => ({ ...b, paid: false })),
-        lines: seg.lines.map((l) => ({ ...l, actual: 0 })),
+        lines: seg.lines.map((l) => ({ ...l, actual: 0, charged: 0, unrepaid: 0 })),
       },
     ],
     debts: [],

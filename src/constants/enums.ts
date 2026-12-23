@@ -343,6 +343,32 @@ export const BUDGET_EXCLUDED_CATEGORIES: readonly string[] = [
   "Savings", // its own line kind, never an everyday-spending line
 ];
 
+// ---- What counts as spending ---------------------------------------------------------------
+// THE definition, shared by every total in the app (dashboard, trends, budget, transactions,
+// the MCP tools). Spending is filed once, at purchase time, in the purchase's own category.
+// Money that only MOVES is never spending and never income, whichever direction it flows:
+//   - Transfer        between two of your own accounts
+//   - Debt Repayment  to a card or loan. The purchases a card payment settles were already
+//                     counted when they were made, in this month or an earlier one, so no part
+//                     of the payment is spending. It is reported separately as debt paydown.
+//   - Investing       into a brokerage or retirement account
+//   - Savings         into savings
+// Interest and fees are the real cost of debt and stay spending, filed when the bank posts them.
+// Use `isNonSpendingCategory` (lib/spending.ts) in code and `spendingCond` (queries.ts) in SQL;
+// don't write a new category filter. See planning/features/transfers.md.
+export const DEBT_REPAYMENT_CATEGORY = "Debt Repayment";
+export const NON_SPENDING_CATEGORIES: readonly string[] = [
+  "Transfer",
+  DEBT_REPAYMENT_CATEGORY,
+  "Investing",
+  SAVINGS_CATEGORY,
+];
+
+// What carrying debt costs: interest charged to a liability (rewards credited to it net against
+// that). A budget subtracts this on its own unless the month has an envelope for the category,
+// in which case the envelope already counts it.
+export const CARRY_COST_CATEGORIES: readonly string[] = ["Interest", "Interest/Rewards"];
+
 // The snowball only chases debt that's actually costing something. Anything at or under this APR
 // (the student loan at ~4%) stays in the budget at its minimum, never receives the extra, and is
 // left out of the payoff projection — "debt-free" in this app means "high-interest debt-free".

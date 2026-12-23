@@ -199,8 +199,10 @@ the `goal_contributions.transaction_id` seam, not a budget column.
   the anchor is inferred rather than measured. The running balance is kept exact and rounded only
   for display, so month-end = start + in − out to the cent.
 - **`unplannedSpend` on the budget view** is the month's spending in categories with no budget
-  line (uncategorized included), minus `BUDGET_EXCLUDED_CATEGORIES` and the Cash source category
-  (those are accounted for by the debt/savings lines and by cash-offsets). It is **invisible to the
+  line (uncategorized included), minus `BUDGET_EXCLUDED_CATEGORIES` (accounted for by the
+  debt/savings lines, or taken off as carry cost). The Cash slice is **included** since
+  2026-12-23: what is left in it is unaccounted cash, which is spending (D6), and skipping it left
+  that money on the dashboard and nowhere in the budget. It is **invisible to the
   projection by construction** — the walk only ever spreads what a line planned — so it comes
   straight off month-end. `/budget` names it under "Outside the plan"; giving it a line is what
   brings it inside the forecast.
@@ -345,3 +347,41 @@ the `goal_contributions.transaction_id` seam, not a budget column.
   takes out overspending, unplanned spending and debt paid beyond plan, then interest net of
   rewards → the outcome; "by the balances" shows cash, debt and net change beside it. A finished
   month that isn't finalized shows the same report as a live preview.
+
+## One spending rule, and the budget fixes that came with it (2026-12-23)
+
+Decision D10 gave the app one definition of spending. What changed in the budget:
+
+- **Income is not "every credit".** `actualIncome` comes from `getCashflowByPeriod`, which now
+  nets per category: a refund or a repaid loan lowers its envelope and is not also income. Before,
+  $100 returned to a store read as $100 less spending *and* $100 more income, inflating "landed so
+  far", "kept" and the close-out's income variance.
+- **Carry cost is not subtracted twice.** `carryCostForPeriod` covers only the interest categories
+  (`CARRY_COST_CATEGORIES`) that no envelope covers. A month with an Interest envelope already
+  counts the interest as that envelope's actual.
+- **`addBudgetLine` refuses a non-spending category** as an everyday envelope (it could only ever
+  read $0, and a `Debt Repayment` one would shadow the debt lines).
+- **Unlinked debt payments count.** `unassignedDebtPayments` now comes off the close-out's
+  leftover (`budgetOutcome.debt.unassigned`) and is named beside "Spent so far" and the dashboard
+  plan bar as "outside the plan". Rows on a card or loan are not "unassigned" (next bullet).
+- **A debt paid WITH a card is a charge on that card.** `liabilityChargesForPeriod` counts a
+  `Debt Repayment` debit on the card itself (another lender's balance settled on it, say). It isn't
+  spending, but it raised the balance, so payments that cover it are rebalancing, not payoff.
+- **The cash projection schedules card purchases not yet paid back.** A debt line's event is
+  `planned − payoff` **plus `unrepaid`** (`charged − rebalance`). The envelopes count a card
+  purchase as spent the day it is made, so nothing else was ever going to take that cash out:
+  $800 put on a card projected month-end cash $800 higher than $800 paid from checking. A sheet
+  "paid" mark is gross and already netted against the charges, so `unrepaid` is not added when the
+  mark is what covers the plan. `pendingOutflows` now takes cash accounts only — a pending card
+  charge is in that card's `unrepaid`, not a cash event. `planMonth` ignores both, like every actual.
+- **`planPaid` means the payoff reached the plan**, not gross payments (`RebalancePlan.payoff` =
+  the line's `actual`). Paying back $600 charged to a card with a $500 planned payoff used to flip
+  the card to its post-payoff target and show the whole $500 as "to rebalance".
+- **The pace sentence leaves bills out of both sides** (`MonthResult.billsInLines`,
+  `paidBillsInLines`), like the projection's own pace. Rent paid on the 1st no longer reads as
+  "ahead of pace" all month.
+- **Trailing monthly spend has one definition.** `getTrailingMonthlySpend` no longer drops the
+  Cash slice, matching the wizard — the emergency-fund target and runway agree with it.
+- **The snowball never plans more than a debt owes**: a balance under the minimum plans the balance.
+- **Finalized months keep their frozen report.** A close-out written before this change still
+  carries the old arithmetic; reopen and finalize again to refresh it.

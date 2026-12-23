@@ -163,6 +163,9 @@ export function BudgetView({
   const extra = Math.max(0, debtPlanned - minimums);
   const plannedTotal = debtPlanned + spendPlanned + savingsPlanned;
   const spent = sum(debtLines, "actual") + spendActual;
+  // Money that left with no envelope counting it: spending in unbudgeted categories, and debt
+  // payments linked to no bill. Not in `spent` (that is plan vs. actual), so it is named beside it.
+  const outsidePlan = round2(view.unplannedSpend.total + view.unassignedDebtPayments);
   const free = income != null ? income - plannedTotal : null;
   const cashProjected = view.cash.start != null && projectedEndCash != null ? projectedEndCash - view.cash.start : null;
 
@@ -592,6 +595,12 @@ export function BudgetView({
             sub={
               <>
                 of <Money value={debtPlanned + spendPlanned} kind="neutral" whole /> planned
+                {outsidePlan > 0.5 && (
+                  <>
+                    {" · "}
+                    <Money value={outsidePlan} kind="neutral" whole /> more outside the plan
+                  </>
+                )}
               </>
             }
           />
