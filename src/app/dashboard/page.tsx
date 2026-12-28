@@ -71,10 +71,10 @@ import { ensureCurrentPeriods } from "@/server/periods";
 import { formatMoney, toNum } from "@/server/lib/money";
 import { monthlyInterest } from "@/server/lib/debt";
 import { computeVitals, yearToDate } from "@/server/lib/dashboard-vitals";
-import { isNonSpendingCategory } from "@/server/lib/spending";
 import { spendingPower } from "@/server/lib/spending-power";
 import { windowStartLabel } from "@/server/lib/trends";
 import { countNewInsights, latestCheckin, listInsights } from "@/server/lib/advisor/store";
+import { isNonSpendingCategory } from "@/server/lib/spending";
 import {
   prettyPeriod,
   shortMonthLabel,
