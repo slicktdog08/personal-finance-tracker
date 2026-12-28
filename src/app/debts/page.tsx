@@ -15,7 +15,7 @@ import {
   getBudgetView,
 } from "@/server/queries";
 import { toNum } from "@/server/lib/money";
-import { monthlyInterest } from "@/server/lib/debt";
+import { minimumDue, monthlyInterest } from "@/server/lib/debt";
 import { isSnowballDebt, orderDebts, projectPayoff, type DebtInput } from "@/server/lib/budget";
 import { defaultPeriod, monthBounds, shortMonthLabel } from "@/server/lib/period";
 import { todayIso } from "@/server/lib/pay-schedule";
@@ -86,12 +86,13 @@ export default async function DebtsPage({ searchParams }: { searchParams: Promis
         hotOwed += bal;
         hotInterest += monthlyInterest(bal, toNum(d.apr)) ?? 0;
         hotCount += 1;
-        hotMinimums += toNum(d.minPayment) ?? 0;
+        hotMinimums += minimumDue(bal, toNum(d.minPayment));
       }
     }
     const mi = monthlyInterest(bal, toNum(d.apr));
     if (mi != null) totalMonthlyInterest += mi;
-    totalMinPayment += toNum(d.minPayment) ?? 0;
+    // What is due now: a debt paid to $0 keeps its last statement's minimum on record.
+    totalMinPayment += minimumDue(bal, toNum(d.minPayment));
     totalOriginal += toNum(d.originalPrincipal) ?? 0;
   }
 

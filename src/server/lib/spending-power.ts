@@ -20,6 +20,39 @@ export interface SpendingPower {
   missingLimit: number;
 }
 
+export interface CreditStanding {
+  /** Owed on the open cards that have a limit — the numerator of utilization. */
+  owed: number;
+  /** Those cards' limits added up. */
+  limit: number;
+  /** Unused credit on them; the same figure as SpendingPower.creditAvailable. */
+  available: number;
+  /** owed ÷ limit as a percentage; null when no open card has a limit. */
+  utilization: number | null;
+}
+
+/**
+ * How much of the available credit is in use, over the same cards spending power counts: open,
+ * with a limit on record. A closed card's limit is not credit you can use, so it neither pads
+ * "available" nor dilutes utilization (it used to do both, while spending power left it out —
+ * two tiles on one screen disagreeing about the same cards). A card in credit owes nothing.
+ * What a closed card still owes is debt and stays in the owed total the caller shows; it just
+ * isn't measured against limits that no longer exist.
+ */
+export function creditStanding(cards: SpendingPowerCard[]): CreditStanding {
+  let owed = 0;
+  let limit = 0;
+  let available = 0;
+  for (const c of cards) {
+    if (!c.active || c.creditLimit == null || c.creditLimit <= 0) continue;
+    const bal = Math.max(0, c.balance ?? 0);
+    owed += bal;
+    limit += c.creditLimit;
+    available += Math.max(0, c.creditLimit - bal);
+  }
+  return { owed, limit, available, utilization: limit > 0 ? (owed / limit) * 100 : null };
+}
+
 /**
  * Each card counts as limit − balance, floored at zero: a card over its limit has no room left,
  * and must not eat into the cash or the other cards' room. Closed cards and cards without a
