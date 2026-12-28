@@ -39,6 +39,7 @@ import { round2, paydaysInMonth, type DebtInput } from "@/server/lib/budget";
 import { planMonth, projectCash, type CashProjection, type MonthSegment, type ProjectionPending } from "@/server/lib/cash-projection";
 import { isPayrollDescription, type ObservedDeposit } from "@/server/lib/payday-reconcile";
 import { debtLineProgress, repaymentRebalance } from "@/server/lib/debt";
+import { debtRepaymentSummary, flowFromCategoryNets, shapeCategorySpend, type DebtRepaymentSummary } from "@/server/lib/spending";
 import { cardRebalanceFrom, cardStanding, rebalancePlans, type CardStanding } from "@/server/lib/card-rebalance";
 import {
   and,
@@ -64,7 +65,10 @@ import {
   WALLET_ACCOUNT_TYPES,
   RETIREMENT_ACCOUNT_TYPES,
   BUDGET_EXCLUDED_CATEGORIES,
+  CARRY_COST_CATEGORIES,
   CASH_SOURCE_CATEGORY,
+  DEBT_REPAYMENT_CATEGORY,
+  NON_SPENDING_CATEGORIES,
   SAVINGS_CATEGORY,
   DEFAULT_EMERGENCY_MONTHS,
 } from "@/constants/enums";
@@ -1073,9 +1077,20 @@ export type TxnSummary = {
   grossAmount?: string | null;
 };
 
-// Largest transactions (by amount magnitude) for a month.
-// Transfers aren't real spending/income, so exclude them from these buckets.
+// Transfers alone. Kept for the few places that really do mean "not a transfer" (payroll
+// detection, recurring suggestions); every spending or income TOTAL uses `spendingCond` instead.
 const notTransferCond = sql`(${transactions.category} IS NULL OR ${transactions.category} <> 'Transfer')`;
+
+// Rows that are spending or income: everything except money that only moves between accounts
+// (transfers, debt repayment, investing, savings — NON_SPENDING_CATEGORIES). THE filter every
+// total shares, so a card payment can't be counted as spending by one screen and not another.
+// Uncategorized rows count. A new aggregate should reuse this, not write its own category list.
+const spendingCond = or(
+  isNull(transactions.category),
+  notInArray(transactions.category, [...NON_SPENDING_CATEGORIES]),
+) as SQL;
+// The opposite, for totals that report what moved. NULL (uncategorized) is not "moved".
+const nonSpendingCond = inArray(transactions.category, [...NON_SPENDING_CATEGORIES]);
 
 // Highest money OUT (debits) for the month. Ranked and shown by UNACCOUNTED amount, so a
 // $300 withdrawal whose purchases are all logged doesn't sit at the top of "highest spending"
@@ -1098,7 +1113,7 @@ export async function getTopTransactions(periodLabel: string, limit = 5) {
       and(
         eq(periods.label, periodLabel),
         eq(transactions.direction, "Debit"),
-        notTransferCond,
+        spendingCond,
         sql`${eff} > 0`,
       ),
     )
@@ -1113,18 +1128,20 @@ export async function getTopDeposits(periodLabel: string, limit = 5) {
     .select(txnSummaryCols)
     .from(transactions)
     .innerJoin(periods, eq(periods.id, transactions.periodId))
-    .where(and(eq(periods.label, periodLabel), eq(transactions.direction, "Credit"), notTransferCond))
+    .where(and(eq(periods.label, periodLabel), eq(transactions.direction, "Credit"), spendingCond))
     .orderBy(desc(transactions.amount), desc(transactions.id))
     .limit(limit);
 }
 
 // Pending bank charges in a month: the chip on the dashboard. DB-only (bank-sync.md D11).
+// `count` is every pending row; `debits` is pending SPENDING only — a pending transfer or card
+// payment is money moving, not a charge.
 export async function getPendingSummary(periodLabel: string) {
   await requireSession();
   const [row] = await db
     .select({
       count: sql<number>`COUNT(*)`,
-      debits: sql<string>`COALESCE(SUM(CASE WHEN ${transactions.direction} = 'Debit' THEN ${transactions.amount} ELSE 0 END), 0)`,
+      debits: sql<string>`COALESCE(SUM(CASE WHEN ${transactions.direction} = 'Debit' AND ${spendingCond} AND ${transactions.transferPartnerId} IS NULL THEN ${transactions.amount} ELSE 0 END), 0)`,
     })
     .from(transactions)
     .innerJoin(periods, eq(periods.id, transactions.periodId))
@@ -1249,16 +1266,27 @@ export async function getTransactionsPage(q: TxQuery) {
   // doesn't show the same cash twice (once as the ATM row, once as what it bought).
   // Under a category filter a split row only counts for the part in that category: its own
   // share when its own category matches, plus each matching piece.
+  //
+  // Money that only moves (NON_SPENDING_CATEGORIES) is the exception. When nothing narrower than
+  // a month, a direction or "pending" is filtering the list, the totals answer "what came in and
+  // went out", so both legs of every transfer and card payment are left out of In/Out and the
+  // amount sent is reported on its own as `sumMoved`. Any narrower filter — a category, a search,
+  // an account, bill-linked — is a deliberate selection and sums literally, moves included.
   const waTotals = allocatedByWithdrawal();
   const stTotals = splitByTxn();
   const effTotals = byCategory
     ? sql`CASE WHEN ${ownCat} THEN ${ownShare(waTotals, stTotals)} ELSE 0 END`
     : unaccountedAmount(waTotals);
+  const ledgerWide = !byCategory && !q.search && !q.accountIds?.length && !q.billLinked;
+  const counted = ledgerWide ? spendingCond : sql`TRUE`;
   const totalRow = await db
     .select({
       total: sql<number>`COUNT(*)`,
-      debit: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.direction} = 'Debit' THEN ${effTotals} ELSE 0 END), 0)`,
-      credit: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.direction} = 'Credit' THEN ${effTotals} ELSE 0 END), 0)`,
+      debit: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.direction} = 'Debit' AND ${counted} THEN ${effTotals} ELSE 0 END), 0)`,
+      credit: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.direction} = 'Credit' AND ${counted} THEN ${effTotals} ELSE 0 END), 0)`,
+      moved: ledgerWide
+        ? sql<number>`COALESCE(SUM(CASE WHEN ${transactions.direction} = 'Debit' AND ${nonSpendingCond} THEN ${transactions.amount} ELSE 0 END), 0)`
+        : sql<number>`0`,
     })
     .from(transactions)
     .leftJoin(accounts, eq(accounts.id, transactions.accountId))
@@ -1269,6 +1297,7 @@ export async function getTransactionsPage(q: TxQuery) {
   const total = Number(totalRow[0]?.total ?? 0);
   let sumDebit = Number(totalRow[0]?.debit ?? 0);
   let sumCredit = Number(totalRow[0]?.credit ?? 0);
+  const sumMoved = Number(totalRow[0]?.moved ?? 0);
   if (pieceCat) {
     const [pieces] = await db
       .select({
@@ -1342,6 +1371,8 @@ export async function getTransactionsPage(q: TxQuery) {
     sumDebit,
     sumCredit,
     sumNet,
+    /** Transfers and debt payments sent, left out of the three figures above; 0 under a narrower filter. */
+    sumMoved,
   };
 }
 
@@ -1498,8 +1529,9 @@ const ownShare = (wa: WithdrawalAllocSq, st: SplitSq) =>
 const pieceShare = (wa: WithdrawalAllocSq, st: SplitSq) =>
   sql`CASE WHEN ${transactionSplits.category} = ${CASH_SOURCE_CATEGORY} AND COALESCE(${st.cashSplit}, 0) > 0 THEN ${transactionSplits.amount} * GREATEST(${st.cashSplit} - COALESCE(${wa.allocated}, 0), 0) / ${st.cashSplit} ELSE ${transactionSplits.amount} END`;
 
-// Transfers aren't spending; a split piece filed under Transfer is dropped the same way.
-const pieceNotTransferCond = sql`${transactionSplits.category} <> 'Transfer'`;
+// Money that only moves isn't spending; a split piece filed under one of those categories is
+// dropped the same way (a piece always carries a category, so there is no NULL case).
+const pieceSpendingCond = notInArray(transactionSplits.category, [...NON_SPENDING_CATEGORIES]);
 
 export interface SplitPiece {
   id: number;
@@ -2181,92 +2213,74 @@ export async function getImportBatches() {
   return db.select().from(importBatches).orderBy(desc(importBatches.id)).limit(50);
 }
 
-// Income (Credit) vs outgoing (Debit) per period, from transactions. Cash withdrawals count
-// only for their unaccounted remainder — the purchases they funded are counted as themselves,
-// in the month they happened. That's why moving a withdrawal's cash into the next month's
-// purchases lowers the withdrawal's month here and raises the next one.
-export async function getCashflowByPeriod() {
-  await requireSession();
-  // A split row counts its own share when its own category isn't Transfer, and each piece when
-  // the piece's isn't — so a transfer that was partly a real purchase counts for that part.
-  const wa = allocatedByWithdrawal();
-  const st = splitByTxn();
-  const [ownRows, pieceRows] = await Promise.all([
-    db
-      .select({
-        label: periods.label,
-        year: periods.year,
-        month: periods.month,
-        direction: transactions.direction,
-        total: sql<string>`COALESCE(SUM(${ownShare(wa, st)}), 0)`,
-      })
-      .from(transactions)
-      .innerJoin(periods, eq(periods.id, transactions.periodId))
-      .leftJoin(wa, eq(wa.txnId, transactions.id))
-      .leftJoin(st, eq(st.txnId, transactions.id))
-      .where(sql`(${transactions.category} IS NULL OR ${transactions.category} <> 'Transfer')`)
-      .groupBy(periods.id, periods.label, periods.year, periods.month, transactions.direction),
-    db
-      .select({
-        label: periods.label,
-        year: periods.year,
-        month: periods.month,
-        direction: transactions.direction,
-        total: sql<string>`COALESCE(SUM(${pieceShare(wa, st)}), 0)`,
-      })
-      .from(transactionSplits)
-      .innerJoin(transactions, eq(transactions.id, transactionSplits.txnId))
-      .innerJoin(periods, eq(periods.id, transactions.periodId))
-      .leftJoin(wa, eq(wa.txnId, transactions.id))
-      .leftJoin(st, eq(st.txnId, transactions.id))
-      .where(pieceNotTransferCond)
-      .groupBy(periods.id, periods.label, periods.year, periods.month, transactions.direction),
-  ]);
-  const merged = new Map<string, (typeof ownRows)[number]>();
-  for (const r of [...ownRows, ...pieceRows]) {
-    const key = `${r.label}|${r.direction}`;
-    const cur = merged.get(key);
-    merged.set(
-      key,
-      cur
-        ? { ...cur, total: round2((toNum(cur.total) ?? 0) + (toNum(r.total) ?? 0)).toFixed(2) }
-        : r,
-    );
-  }
-  const rows = [...merged.values()].sort((a, b) => a.year - b.year || a.month - b.month);
+// ---- Spending and income -------------------------------------------------------------------
+// One rule, stated in constants/enums.ts (NON_SPENDING_CATEGORIES) and lib/spending.ts: spending
+// is filed once, at purchase time, in the purchase's own category; money that only moves is
+// neither spending nor income; everything else nets per category (debits − credits). The
+// category chart, the income/outgoing headline, the budget's actuals and the MCP tools all read
+// the per-category nets built here, so they cannot disagree.
 
-  // Outgoing drops by the cash that stayed in your pocket that month — same correction the
-  // category chart makes, so the two dashboard views can't tell different stories.
-  const heldBy = await effectiveHeldByPeriod();
-  return rows.map((r) => {
-    const held = r.direction === "Debit" ? (heldBy.get(r.label) ?? 0) : 0;
-    if (held === 0) return r;
-    const left = Math.max(0, Math.round(((toNum(r.total) ?? 0) - held) * 100) / 100);
-    return { ...r, total: left.toFixed(2) };
-  });
+/** Per-category nets (debits − credits) by month, non-spending categories left out. */
+async function categoryNetsByPeriod(labels?: string[]): Promise<Map<string, Map<string | null, number>>> {
+  const conds: SQL[] = [spendingCond];
+  const pieceConds: SQL[] = [pieceSpendingCond];
+  if (labels) {
+    conds.push(inArray(periods.label, labels));
+    pieceConds.push(inArray(periods.label, labels));
+  }
+  const [ownRows, pieceRows] = await categorySpendRows(conds, pieceConds, true);
+  const byPeriod = new Map<string, Map<string | null, number>>((labels ?? []).map((l) => [l, new Map()]));
+  for (const r of [...ownRows, ...pieceRows]) {
+    if (r.label == null) continue;
+    let m = byPeriod.get(r.label);
+    if (!m) byPeriod.set(r.label, (m = new Map()));
+    m.set(r.category, round2((m.get(r.category) ?? 0) + (toNum(r.total) ?? 0)));
+  }
+  return byPeriod;
 }
 
-// Net spend grouped by category (optionally for one period). Debits count as
-// positive spend; Credits (refunds, or an offsetting entry like money loaned out
-// and repaid) subtract, so a category with a matching debit + credit nets out
-// instead of inflating the total. Derives sign from amount + direction (amount is
-// always the positive magnitude) rather than the unreliable net_amount column.
-// Categories that net to <= 0 (pure income/deposits, fully cancelled pairs) drop out.
-const DEBT_REPAYMENT_CATEGORY = "Debt Repayment";
+// Income vs outgoing per period. Outgoing is the SUM OF THAT MONTH'S CATEGORY CHART — spending
+// only, cash withdrawals at their unaccounted remainder, pocket cash taken out — and income is
+// every category that netted in your favor (deposits, mostly). A card or loan payment is in
+// neither: see getDebtRepaymentSummary. A refund lowers the category it refunds; it is not income.
+//
+// Returned as one Credit row (income) and one Debit row (outgoing) per month with anything in it,
+// oldest first — the shape every caller already reads.
+export async function getCashflowByPeriod() {
+  await requireSession();
+  const [byPeriod, heldBy] = await Promise.all([categoryNetsByPeriod(), effectiveHeldByPeriod()]);
+  const out: { label: string; year: number; month: number; direction: "Credit" | "Debit"; total: string }[] = [];
+  for (const label of [...byPeriod.keys()].sort()) {
+    const ym = parsePeriodLabel(label);
+    if (!ym) continue;
+    const { income, outgoing } = flowFromCategoryNets(byPeriod.get(label)!, heldBy.get(label) ?? 0);
+    if (income > 0) out.push({ label, year: ym.year, month: ym.month, direction: "Credit", total: income.toFixed(2) });
+    if (outgoing > 0) out.push({ label, year: ym.year, month: ym.month, direction: "Debit", total: outgoing.toFixed(2) });
+  }
+  return out;
+}
 
 /**
- * The part of a month's Debt Repayment debits that only paid back that month's new charges on
- * credit cards (repaymentRebalance). Split-aware like getCategorySpend: a row counts its own share
- * when it's filed as Debt Repayment, and any piece split off into Debt Repayment counts too.
+ * A month's payments toward cards and loans, split into the part that only paid back that
+ * month's own card purchases and the part that paid down balances carried in. NEITHER is
+ * spending: the purchases were filed when they were made, in this month or an earlier one. This
+ * is the figure to show beside spending ("$X to debt · $Y of it covered this month's charges").
+ *
+ * A payment is a Debt Repayment debit made FROM a cash account (split-aware: a row counts its own
+ * share, and any piece split off into Debt Repayment counts too). A Debt Repayment row ON a card
+ * or loan is the other side of something — a debt paid with the card is a charge on that card
+ * (liabilityChargesForPeriod), not a payment — so those are left out here.
  */
-async function debtRepaymentRebalance(periodLabel: string): Promise<number> {
-  const cards = await db
-    .select({ id: accounts.id, billId: accounts.billId })
+export async function getDebtRepaymentSummary(periodLabel: string): Promise<DebtRepaymentSummary> {
+  await requireSession();
+  const liabilities = await db
+    .select({ id: accounts.id, billId: accounts.billId, accountType: accounts.accountType })
     .from(accounts)
-    .where(eq(accounts.accountType, "Credit"));
-  if (!cards.length) return 0;
+    .where(inArray(accounts.accountType, [...LIABILITY_ACCOUNT_TYPES]));
+  const liabilityIds = new Set(liabilities.map((l) => l.id));
+  const cards = liabilities.filter((l) => l.accountType === "Credit");
   const st = splitByTxn();
-  const repayDebit = and(eq(periods.label, periodLabel), eq(transactions.direction, "Debit"), notTransferCond);
+  const repayDebit = and(eq(periods.label, periodLabel), eq(transactions.direction, "Debit"));
   const [charged, ownRows, pieceRows] = await Promise.all([
     liabilityChargesForPeriod(periodLabel, cards.map((c) => c.id)),
     db
@@ -2289,82 +2303,69 @@ async function debtRepaymentRebalance(periodLabel: string): Promise<number> {
       .from(transactionSplits)
       .innerJoin(transactions, eq(transactions.id, transactionSplits.txnId))
       .innerJoin(periods, eq(periods.id, transactions.periodId))
-      .where(and(eq(periods.label, periodLabel), eq(transactions.direction, "Debit"), eq(transactionSplits.category, DEBT_REPAYMENT_CATEGORY)))
+      .where(and(repayDebit, eq(transactionSplits.category, DEBT_REPAYMENT_CATEGORY)))
       .groupBy(transactions.billId, transactions.accountId),
   ]);
   const cardByBill = new Map(cards.filter((c) => c.billId != null).map((c) => [c.billId!, c.id]));
   const paidBy = new Map<number, number>();
+  let paid = 0;
   let unlinked = 0;
   for (const r of [...ownRows, ...pieceRows]) {
     const amt = toNum(r.total) ?? 0;
+    // A row on a card or loan itself isn't a payment from cash (see above).
+    if (r.accountId != null && liabilityIds.has(r.accountId)) continue;
+    paid += amt;
     if (r.billId == null) {
       unlinked += amt;
       continue;
     }
     const cardId = cardByBill.get(r.billId);
-    // Linked to a loan's bill (no new charges to pay back), or a row on the card itself.
-    if (cardId == null || r.accountId === cardId) continue;
+    // Linked to a loan's bill: a loan takes no new charges, so all of it is paydown.
+    if (cardId == null) continue;
     paidBy.set(cardId, (paidBy.get(cardId) ?? 0) + amt);
   }
-  return repaymentRebalance(
+  const covered = repaymentRebalance(
     cards.map((c) => ({ paid: paidBy.get(c.id) ?? 0, charged: charged.get(c.id) ?? 0 })),
     unlinked,
   );
+  return debtRepaymentSummary(paid, covered);
 }
 
 /**
- * Net spending per category for a month (or all time). Debt Repayment counts only real paydown in
- * a month: payments that just covered that month's new card charges come off it (see
- * debtRepaymentRebalance) — those purchases already sit in their own categories.
+ * Net spending per category for a month (or all time): debits minus credits, so a refund lowers
+ * the category it refunds and a matched debit + credit nets out. Categories that net to zero or
+ * below drop out (they are income, or cancelled pairs), and so does money that only moves —
+ * transfers, debt repayment, investing, savings. Sign comes from amount + direction (amount is
+ * always the positive magnitude), never the unreliable net_amount column.
  */
 export async function getCategorySpend(periodLabel?: string) {
   await requireSession();
-  const conds: SQL[] = [notTransferCond];
-  if (periodLabel) conds.push(eq(periods.label, periodLabel));
-  const pieceConds: SQL[] = [pieceNotTransferCond];
-  if (periodLabel) pieceConds.push(eq(periods.label, periodLabel));
-  const [ownRows, pieceRows] = await categorySpendRows(conds, pieceConds, false);
+  if (periodLabel) {
+    const [byPeriod, heldBy] = await Promise.all([categoryNetsByPeriod([periodLabel]), effectiveHeldByPeriod()]);
+    return shapeCategorySpend(byPeriod.get(periodLabel) ?? new Map(), heldBy.get(periodLabel) ?? 0);
+  }
+  const [[ownRows, pieceRows], held] = await Promise.all([
+    categorySpendRows([spendingCond], [pieceSpendingCond], false),
+    getCashHeld(),
+  ]);
   const byCat = new Map<string | null, number>();
   for (const r of [...ownRows, ...pieceRows]) {
     byCat.set(r.category, round2((byCat.get(r.category) ?? 0) + (toNum(r.total) ?? 0)));
   }
-  const repaid = byCat.get(DEBT_REPAYMENT_CATEGORY);
-  const rebalance = periodLabel && repaid != null && repaid > 0 ? await debtRepaymentRebalance(periodLabel) : null;
-  const held = periodLabel
-    ? ((await effectiveHeldByPeriod()).get(periodLabel) ?? 0)
-    : (await getCashHeld()).delta;
-  return shapeCategorySpend(byCat, rebalance, held);
+  return shapeCategorySpend(byCat, held.delta);
 }
 
 /**
- * getCategorySpend for many months at once — the same numbers, in a fixed handful of queries
- * instead of ~8 per month (the per-month form recomputed the all-history cash pocket every
- * call). Trends over years of history needs this. Months with no spend map to [].
+ * getCategorySpend for many months at once — the same numbers in one pair of grouped queries
+ * (plus the all-history cash pocket, once). Trends over years of history needs this. Months with
+ * no spend map to [].
  */
 export async function getCategorySpendByPeriods(labels: string[]): Promise<Map<string, { category: string | null; total: string }[]>> {
   await requireSession();
   const out = new Map<string, { category: string | null; total: string }[]>();
   if (!labels.length) return out;
-  const [[ownRows, pieceRows], heldBy] = await Promise.all([
-    categorySpendRows([notTransferCond, inArray(periods.label, labels)], [pieceNotTransferCond, inArray(periods.label, labels)], true),
-    effectiveHeldByPeriod(),
-  ]);
-  const byPeriod = new Map<string, Map<string | null, number>>(labels.map((l) => [l, new Map()]));
-  for (const r of [...ownRows, ...pieceRows]) {
-    const m = byPeriod.get(r.label!);
-    if (!m) continue;
-    m.set(r.category, round2((m.get(r.category) ?? 0) + (toNum(r.total) ?? 0)));
-  }
-  // Only months that actually repaid a card need the (per-month) rebalance; run a few at a time
-  // so years of history don't open a connection per month.
-  const needRebalance = labels.filter((l) => (byPeriod.get(l)!.get(DEBT_REPAYMENT_CATEGORY) ?? 0) > 0);
-  const rebalanceBy = new Map<string, number>();
-  for (let i = 0; i < needRebalance.length; i += 6) {
-    const chunk = needRebalance.slice(i, i + 6);
-    const vals = await Promise.all(chunk.map((l) => debtRepaymentRebalance(l)));
-    chunk.forEach((l, k) => rebalanceBy.set(l, vals[k]));
-  }
-  for (const l of labels) out.set(l, shapeCategorySpend(byPeriod.get(l)!, rebalanceBy.get(l) ?? null, heldBy.get(l) ?? 0));
+  const [byPeriod, heldBy] = await Promise.all([categoryNetsByPeriod(labels), effectiveHeldByPeriod()]);
+  for (const l of labels) out.set(l, shapeCategorySpend(byPeriod.get(l) ?? new Map(), heldBy.get(l) ?? 0));
   return out;
 }
 
@@ -2406,45 +2407,6 @@ function categorySpendRows(conds: SQL[], pieceConds: SQL[], byPeriod: boolean) {
       .where(and(...pieceConds))
       .groupBy(...(byPeriod ? [periods.label, transactionSplits.category] : [transactionSplits.category])),
   ]);
-}
-
-/** Turn raw per-category totals into the spend rows, applying the card-repayment and cash-pocket adjustments. */
-function shapeCategorySpend(byCat: Map<string | null, number>, rebalance: number | null, held: number) {
-  // Paying a card back for what was charged to it this month isn't new spending — those
-  // purchases are already in their own categories. Debt Repayment keeps only the real paydown.
-  const repaid = byCat.get(DEBT_REPAYMENT_CATEGORY);
-  if (rebalance != null && repaid != null && repaid > 0) {
-    byCat.set(DEBT_REPAYMENT_CATEGORY, round2(Math.max(0, repaid - rebalance)));
-  }
-  const rows: { category: string | null; total: string }[] = [...byCat]
-    .filter(([, total]) => total > 0)
-    .sort((a, b) => b[1] - a[1])
-    .map(([category, total]) => ({ category, total: total.toFixed(2) }));
-
-  // Cash you're still holding was withdrawn but NOT spent, so it comes off the Cash slice —
-  // the one bucket that means "cash whose fate is unknown". Purchases logged against a
-  // withdrawal have already been taken off by `unaccountedAmount`; this is the other half of
-  // the same reconciliation. See getCashHeld.
-  if (held === 0) return rows;
-
-  let seenCash = false;
-  const adjusted = rows
-    .map((r) => {
-      if (r.category !== CASH_SOURCE_CATEGORY) return r;
-      seenCash = true;
-      const left = Math.max(0, Math.round(((toNum(r.total) ?? 0) - held) * 100) / 100);
-      return { ...r, total: left.toFixed(2) };
-    })
-    .filter((r) => (toNum(r.total) ?? 0) > 0);
-  // A month can spend down last month's cash without withdrawing any of its own — real
-  // spending with no transaction behind it, so there's no Cash row to adjust. Create one,
-  // otherwise the money simply disappears from the chart.
-  if (!seenCash && held < 0) {
-    adjusted.push({ category: CASH_SOURCE_CATEGORY, total: Math.abs(held).toFixed(2) });
-  }
-  // Re-sort: the Cash slice moves once the pocket is taken out of (or added back to) it.
-  adjusted.sort((a, b) => (toNum(b.total) ?? 0) - (toNum(a.total) ?? 0));
-  return adjusted;
 }
 
 export async function getCounts() {
@@ -2631,9 +2593,11 @@ export async function getTrailingMonthlySpend(periodLabel?: string, months = 3):
   const all = await getPeriods(); // newest first
   const prior = all.filter((p) => p.label < label).slice(0, months);
   const spend = await Promise.all(prior.map((p) => getCategorySpend(p.label)));
+  // Unaccounted cash stays in: it is spending (decision D6), and the budget wizard's own trailing
+  // figure counts it — two definitions here made the emergency-fund target disagree with the wizard.
   return trailingMonthlySpend(
     spend.map((rows) => ({ rows: rows.map((r) => ({ category: r.category, total: toNum(r.total) ?? 0 })) })),
-    [...BUDGET_EXCLUDED_CATEGORIES, CASH_SOURCE_CATEGORY],
+    BUDGET_EXCLUDED_CATEGORIES,
   );
 }
 
@@ -2906,9 +2870,14 @@ export interface BudgetView {
   outcome: import("@/server/lib/budget-outcome").BudgetOutcome | null;
 }
 
-/** Interest (Debits) and rewards (Credits) in the interest categories on the given liabilities. */
-async function carryCostForPeriod(periodLabel: string, accountIds: number[]): Promise<{ interest: number; rewards: number }> {
-  if (!accountIds.length) return { interest: 0, rewards: 0 };
+/**
+ * Interest (Debits) and rewards (Credits) on the given liabilities, in the given carry-cost
+ * categories. The caller passes only the categories NO envelope covers: a budget with an
+ * Interest envelope already counts that interest as the envelope's actual, and subtracting it
+ * again here is how one month's interest got taken off twice.
+ */
+async function carryCostForPeriod(periodLabel: string, accountIds: number[], categories: readonly string[]): Promise<{ interest: number; rewards: number }> {
+  if (!accountIds.length || !categories.length) return { interest: 0, rewards: 0 };
   const rows = await db
     .select({ direction: transactions.direction, total: sql<string>`COALESCE(SUM(${transactions.amount}), 0)` })
     .from(transactions)
@@ -2917,7 +2886,7 @@ async function carryCostForPeriod(periodLabel: string, accountIds: number[]): Pr
       and(
         eq(periods.label, periodLabel),
         inArray(transactions.accountId, accountIds),
-        inArray(transactions.category, ["Interest", "Interest/Rewards"]),
+        inArray(transactions.category, [...categories]),
       ),
     )
     .groupBy(transactions.direction);
@@ -3004,11 +2973,16 @@ async function debtPaymentsForPeriod(
 }
 
 /**
- * New spending put ON each liability in a month, keyed by accountId: the card's own purchases,
+ * New charges put ON each liability in a month, keyed by accountId: the card's own purchases,
  * fees and cash advances, net of refunds. Payments landing on the card, transfers, and interest
  * (the BUDGET_EXCLUDED_CATEGORIES — never spending) are left out; uncategorized rows count, and
  * pending rows count like they do in category spend. Paying this back is rebalancing the card,
  * not paying it down — see splitCardPayments.
+ *
+ * One exception to the exclusions: a Debt Repayment DEBIT on the card is a debt paid WITH the
+ * card (another lender's balance settled on it, say). It isn't spending, but it raised this card's
+ * balance exactly like a purchase, so payments that cover it are rebalancing too. Leaving it out
+ * made the card look paid down by money that only moved a debt onto it.
  */
 async function liabilityChargesForPeriod(periodLabel: string, accountIds: number[]): Promise<Map<number, number>> {
   const out = new Map<number, number>();
@@ -3025,7 +2999,11 @@ async function liabilityChargesForPeriod(periodLabel: string, accountIds: number
         eq(periods.label, periodLabel),
         inArray(transactions.accountId, accountIds),
         isNull(transactions.transferPartnerId),
-        or(isNull(transactions.category), notInArray(transactions.category, [...BUDGET_EXCLUDED_CATEGORIES])),
+        or(
+          isNull(transactions.category),
+          notInArray(transactions.category, [...BUDGET_EXCLUDED_CATEGORIES]),
+          and(eq(transactions.category, DEBT_REPAYMENT_CATEGORY), eq(transactions.direction, "Debit")),
+        ),
       ),
     )
     .groupBy(transactions.accountId);
@@ -3107,8 +3085,11 @@ export async function getBudgetView(periodLabel: string): Promise<BudgetView | n
   const today = todayIso();
   const isCurrent = today.slice(0, 7) === periodLabel;
   const goalIds = [...new Set(lines.map((l) => l.goalId).filter((g): g is number => g != null))];
+  // Interest is taken off the month separately (carryCost) unless an envelope already counts it.
+  const enveloped = new Set(lines.filter((l) => l.kind === "category" && l.category).map((l) => l.category!));
+  const liabilityIds = liabNow.map((l) => l.id);
   const [carryCost, paidBy, chargedBy, settledBills, rebalanceStart, pendingTxns, contributedBy] = await Promise.all([
-    carryCostForPeriod(periodLabel, liabNow.map((l) => l.id)),
+    carryCostForPeriod(periodLabel, liabilityIds, CARRY_COST_CATEGORIES.filter((c) => !enveloped.has(c))),
     debtPaymentsForPeriod(periodLabel, debtAccts),
     liabilityChargesForPeriod(periodLabel, debtAccts.map((a) => a.id)),
     settledBillsForPeriod(periodLabel, debtAccts.map((a) => a.billId).filter((b): b is number => b != null)),
@@ -3116,13 +3097,33 @@ export async function getBudgetView(periodLabel: string): Promise<BudgetView | n
     isCurrent && debtAccts.length ? getPendingTransactions() : Promise.resolve([]),
     goalContributionsBetween(goalIds, start, end),
   ]);
+  // Each debt line's progress, once: the rows below and the rebalance plans both read it.
+  const progressBy = new Map<number, ReturnType<typeof debtLineProgress>>();
+  for (const l of lines) {
+    if (l.kind !== "debt") continue;
+    const acct = l.accountId != null ? nowBy.get(l.accountId) : undefined;
+    progressBy.set(
+      l.id,
+      debtLineProgress({
+        planned: toNum(l.planned) ?? 0,
+        // The account's minimum as of the month wins over the copy taken when the line was added.
+        minimum: toNum(acct?.minPayment) ?? toNum(l.minimum),
+        paid: l.accountId != null ? round2(paidBy.get(l.accountId) ?? 0) : 0,
+        charged: l.accountId != null ? chargedBy.get(l.accountId) ?? 0 : 0,
+        billPaid: acct?.billId != null && settledBills.has(acct.billId),
+      }),
+    );
+  }
   // Once a card's payoff is paid, the rebalance measures against the plan's balance, not the start.
+  // "Paid" means the PAYOFF reached the plan (actual), not gross payments: paying back what was
+  // charged to the card this month is not the payoff.
   const plans = rebalancePlans(
     lines.map((l) => ({
       kind: l.kind,
       accountId: l.accountId,
       planned: toNum(l.planned) ?? 0,
       paid: l.accountId != null ? round2(paidBy.get(l.accountId) ?? 0) : 0,
+      actual: progressBy.get(l.id)?.actual ?? 0,
       apr: l.accountId != null ? toNum(nowBy.get(l.accountId)?.apr) : null,
     })),
   );
@@ -3132,12 +3133,15 @@ export async function getBudgetView(periodLabel: string): Promise<BudgetView | n
 
   // "Debt Repayment" debits nobody claimed: total in the category minus what the lines matched.
   // Split-aware like the category chart — a row counts its own share when it's filed as Debt
-  // Repayment, and any part split off into Debt Repayment counts too.
+  // Repayment, and any part split off into Debt Repayment counts too. Rows ON a card or loan are
+  // left out: a debt paid with a card is a charge on that card (liabilityChargesForPeriod), and
+  // there is no bill to link it to.
   const repaySt = splitByTxn();
   const unclaimedDebit = and(
     eq(periods.label, periodLabel),
     eq(transactions.direction, "Debit"),
     isNull(transactions.billId),
+    liabilityIds.length ? or(isNull(transactions.accountId), notInArray(transactions.accountId, liabilityIds)) : undefined,
   );
   const [[repayOwn], [repayParts]] = await Promise.all([
     db
@@ -3147,13 +3151,13 @@ export async function getBudgetView(periodLabel: string): Promise<BudgetView | n
       .from(transactions)
       .innerJoin(periods, eq(periods.id, transactions.periodId))
       .leftJoin(repaySt, eq(repaySt.txnId, transactions.id))
-      .where(and(unclaimedDebit, eq(transactions.category, "Debt Repayment"))),
+      .where(and(unclaimedDebit, eq(transactions.category, DEBT_REPAYMENT_CATEGORY))),
     db
       .select({ total: sql<string>`COALESCE(SUM(${transactionSplits.amount}), 0)` })
       .from(transactionSplits)
       .innerJoin(transactions, eq(transactions.id, transactionSplits.txnId))
       .innerJoin(periods, eq(periods.id, transactions.periodId))
-      .where(and(unclaimedDebit, eq(transactionSplits.category, "Debt Repayment"))),
+      .where(and(unclaimedDebit, eq(transactionSplits.category, DEBT_REPAYMENT_CATEGORY))),
   ]);
   const repay = { total: round2((toNum(repayOwn?.total) ?? 0) + (toNum(repayParts?.total) ?? 0)) };
 
@@ -3173,9 +3177,7 @@ export async function getBudgetView(periodLabel: string): Promise<BudgetView | n
     const charged = isDebt && l.accountId != null ? chargedBy.get(l.accountId) ?? 0 : 0;
     const planned = toNum(l.planned) ?? 0;
     const minimum = isDebt ? toNum(now?.minPayment) ?? toNum(l.minimum) : toNum(l.minimum);
-    const progress = isDebt
-      ? debtLineProgress({ planned, minimum, paid, charged, billPaid: now?.billId != null && settledBills.has(now.billId) })
-      : null;
+    const progress = isDebt ? progressBy.get(l.id) ?? null : null;
     const rebalanceRow = isDebt && l.accountId != null ? rebalanceRows.get(l.accountId) : undefined;
     return {
       id: l.id,
@@ -3216,12 +3218,16 @@ export async function getBudgetView(periodLabel: string): Promise<BudgetView | n
     };
   });
 
-  // Categories the plan covers: its own lines, the ones a budget never turns into a spending line
-  // (income, internal moves, and the Debt Repayment the debt lines already account for), and the
-  // Cash source category, whose withdrawals are reconciled into the categories they funded
-  // (cash-offsets.md). Everything else that spent money did so outside the plan.
+  // Categories the plan covers: its own lines, and the ones a budget never turns into a spending
+  // line (income, internal moves, the Debt Repayment the debt lines account for, interest — taken
+  // off as carryCost). Everything else that spent money did so outside the plan.
+  //
+  // That includes the Cash slice. What is left in it is cash withdrawn, not in your pocket and not
+  // matched to a purchase: spending with no envelope (decision D6 — unaccounted cash is still
+  // spending). It used to be skipped here, so it showed on the dashboard and nowhere in the budget.
+  // Logging the purchases (or counting the pocket) moves it out of this bucket.
   const planned = new Set<string>(rows.map((l) => l.category).filter((c): c is string => !!c));
-  for (const c of [...BUDGET_EXCLUDED_CATEGORIES, CASH_SOURCE_CATEGORY]) planned.add(c);
+  for (const c of BUDGET_EXCLUDED_CATEGORIES) planned.add(c);
   const unplannedRows = catSpend
     .filter((c) => !(c.category != null && planned.has(c.category)))
     .map((c) => ({ category: c.category, amount: toNum(c.total) ?? 0 }))
@@ -3602,18 +3608,24 @@ async function observedPayrollDeposits(periodLabel: string, pattern: string | nu
  * `lineId` is deliberately null: these are transactions, so the category spend rollup already
  * counts them in the line's `actual`, which means the line's remaining — and therefore the
  * spread — has already been reduced. Deducting again here would charge the same dollars twice.
+ *
+ * Only rows on accounts that hold cash. A pending charge on a CARD takes nothing out of cash on
+ * the day it posts; it leaves when the card is paid, and it is already in that card's unrepaid
+ * charges (segmentFor), which the debt line schedules. Counting it here as well charged it twice.
  */
 async function pendingOutflows(periodLabel: string, afterDate: string): Promise<ProjectionPending[]> {
   const rows = await db
     .select({ id: transactions.id, date: transactions.txnDate, amount: transactions.amount, description: transactions.description })
     .from(transactions)
     .innerJoin(periods, eq(periods.id, transactions.periodId))
+    .leftJoin(accounts, eq(accounts.id, transactions.accountId))
     .where(
       and(
         eq(periods.label, periodLabel),
         eq(transactions.pending, true),
         eq(transactions.direction, "Debit"),
         gt(transactions.txnDate, afterDate),
+        or(isNull(accounts.accountType), notInArray(accounts.accountType, [...LIABILITY_ACCOUNT_TYPES])),
       ),
     )
     .orderBy(asc(transactions.txnDate));
@@ -3656,7 +3668,17 @@ function segmentFor(
       accountId: b.accountId,
       lineId: b.category ? lineByCategory.get(b.category) ?? null : null,
     })),
-    lines: lines.map((l) => ({ id: l.id, kind: l.kind, label: l.label, planned: l.planned, actual: l.actual, accountId: l.accountId, charged: l.charged })),
+    lines: lines.map((l) => ({
+      id: l.id,
+      kind: l.kind,
+      label: l.label,
+      planned: l.planned,
+      actual: l.actual,
+      accountId: l.accountId,
+      charged: l.charged,
+      // Card purchases this month that no payment has covered yet — cash still to leave.
+      unrepaid: l.kind === "debt" ? Math.max(0, round2(l.charged - l.rebalance)) : 0,
+    })),
   };
 }
 

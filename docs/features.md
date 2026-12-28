@@ -53,7 +53,12 @@ Claude. [importing.md](importing.md) compares them.
 - **Split transactions.** A $100 store run can be $60 groceries and $40 household. The parts
   always add up to the full amount, and cash back is treated as cash.
 - **Transfers between your own accounts** are paired and excluded, so moving money from
-  checking to a credit card doesn't count as spending one way and income the other.
+  checking to savings doesn't count as spending one way and income the other.
+- **Card and loan payments are never spending.** A purchase counts once, on the day you make
+  it, in its own category. Paying the card later only moves money, whichever month's balance it
+  lands on, so it stays out of every spending total and is shown beside them as debt paid: how
+  much covered this month's card charges and how much paid down earlier balances. Interest and
+  fees are the cost of debt and do count.
 - **Cash offsets.** An ATM withdrawal is spending until you say what it bought. Log cash
   purchases and they move money out of "unaccounted cash" into real categories. Count what's
   left in your wallet and that portion counts as cash on hand, not spent.

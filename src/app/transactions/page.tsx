@@ -104,7 +104,7 @@ export default async function TransactionsPage({
     return <SetupNotice error={e} />;
   }
 
-  const { rows, total, page, pageSize, pages, sumDebit, sumCredit, sumNet } = result;
+  const { rows, total, page, pageSize, pages, sumDebit, sumCredit, sumNet, sumMoved } = result;
   const from = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const to = Math.min(total, page * pageSize);
   // When exactly one account is filtered, default the "Add transaction" form to it.
@@ -212,7 +212,7 @@ export default async function TransactionsPage({
         pageSize={pageSize}
         sort={q.sort ?? "date"}
         dir={q.dir ?? "desc"}
-        summary={{ total, from, to, sumDebit, sumCredit, sumNet }}
+        summary={{ total, from, to, sumDebit, sumCredit, sumNet, sumMoved }}
       />
     </div>
   );

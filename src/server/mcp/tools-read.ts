@@ -15,6 +15,7 @@ import {
   getCashOnHand,
   getCashProjection,
   getCashflowByPeriod,
+  getDebtRepaymentSummary,
   getCategoryOptionsRich,
   getCategorySpend,
   getDailyCashOnHand,
@@ -205,18 +206,19 @@ export function registerReadTools(server: McpServer) {
     {
       title: "Month summary",
       description:
-        "Income vs. spending for one month, spending by category, bills (planned / settled / outstanding) and the budget plan-vs-actual if a budget exists. The core tool for 'how did last month go' and 'where is my money going'. Cash withdrawals are reconciled so nothing is double counted.",
+        "Income vs. spending for one month, spending by category, bills (planned / settled / outstanding) and the budget plan-vs-actual if a budget exists. The core tool for 'how did last month go' and 'where is my money going'. `cashflow.spending` is the sum of `spendingByCategory`: purchases, fees and interest, counted once when they happen. Transfers, payments to cards and loans, investing and savings are neither spending nor income; the month's debt payments are in `debtRepayment` (`paid`, of which `coveredCharges` only paid back this month's own card purchases and `paydown` reduced earlier balances). A refund lowers its category instead of counting as income. Cash withdrawals are reconciled so nothing is double counted.",
       inputSchema: z.object({ period: periodArg }),
       annotations: READ_ONLY,
     },
     async ({ period }) => {
       const label = resolvePeriodLabel(period);
       if (!label) return fail(`Invalid period "${period}". Use YYYY-MM.`);
-      const [flows, categories, bills, budget] = await Promise.all([
+      const [flows, categories, bills, budget, debtRepayment] = await Promise.all([
         getCashflowByPeriod(),
         getCategorySpend(label),
         billsForPeriod(label),
         getBudgetView(label),
+        getDebtRepaymentSummary(label),
       ]);
       const month = flows.filter((f) => f.label === label);
       const income = money0(month.find((f) => f.direction === "Credit")?.total);
@@ -227,6 +229,11 @@ export function registerReadTools(server: McpServer) {
       return ok({
         period: label,
         cashflow: { income, spending, net: money0(income - spending) },
+        debtRepayment: {
+          paid: money0(debtRepayment.paid),
+          coveredCharges: money0(debtRepayment.coveredCharges),
+          paydown: money0(debtRepayment.paydown),
+        },
         spendingByCategory: categories.map((c) => ({ category: c.category ?? "Uncategorized", amount: money0(c.total) })),
         bills: bills
           ? {
@@ -270,7 +277,7 @@ export function registerReadTools(server: McpServer) {
     {
       title: "Spending trends",
       description:
-        "Income, spending and net for each of the last N months, plus a category × month matrix. Use to spot drift ('dining has doubled since June') and to estimate a realistic monthly burn. Remember months before ~2026-06 may be incomplete.",
+        "Income, spending and net for each of the last N months, plus a category × month matrix. Use to spot drift ('dining has doubled since June') and to estimate a realistic monthly burn. Spending is purchases, fees and interest only — transfers and payments to cards and loans are not in it (see get_period_summary's `debtRepayment`), so each month's spending equals the sum of its category column. Remember months before ~2026-06 may be incomplete.",
       inputSchema: z.object({
         months: z.number().int().min(1).max(12).default(6).describe("How many months back from `endPeriod`."),
         endPeriod: periodArg,
@@ -316,7 +323,7 @@ export function registerReadTools(server: McpServer) {
     {
       title: "Search transactions",
       description:
-        "Find transactions by text, month(s), category, account or direction. Returns the matching page plus totals over the WHOLE match (count, debits, credits). Use `list_accounts` / `list_categories` for valid ids and names. Keep pageSize modest; ask for a second page rather than dumping everything.",
+        "Find transactions by text, month(s), category, account or direction. Returns the matching page plus totals over the WHOLE match (count, debits, credits). With a search, category, uncategorized or account filter the totals are a literal sum of what matched. With none of those (just months, a direction or pending) `debits` and `credits` leave out money that only moved — transfers, card and loan payments, investing, savings — and `moved` reports how much was sent that way. Use `list_accounts` / `list_categories` for valid ids and names. Keep pageSize modest; ask for a second page rather than dumping everything.",
       inputSchema: z.object({
         search: z.string().optional().describe("Substring match on description / notes."),
         periods: z.array(z.string().regex(/^\d{4}-\d{1,2}$/)).optional().describe("YYYY-MM labels to restrict to."),
@@ -352,7 +359,7 @@ export function registerReadTools(server: McpServer) {
         total: res.total,
         page: res.page,
         pages: res.pages,
-        totals: { debits: money0(res.sumDebit), credits: money0(res.sumCredit), net: money0(res.sumNet) },
+        totals: { debits: money0(res.sumDebit), credits: money0(res.sumCredit), net: money0(res.sumNet), moved: money0(res.sumMoved) },
         transactions: res.rows.map((t) => ({
           transactionId: t.id,
           date: t.txnDate,
