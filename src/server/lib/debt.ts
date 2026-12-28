@@ -15,6 +15,24 @@ export function monthlyInterest(
   return (balance * (apr / 100)) / 12;
 }
 
+/**
+ * The minimum actually due on a debt right now.
+ *
+ * An account's recorded minimum is the last one a statement reported, and it stays on the record
+ * after the balance is gone — so a card paid to $0 (or sitting in credit) kept adding its old
+ * minimum to every "Min/mo" total. Nothing is due on a debt that owes nothing, and a debt never
+ * needs more than it owes ($20 owed with a $35 minimum is $20 due). An unknown balance keeps the
+ * recorded minimum: there is nothing to cap it against.
+ */
+export function minimumDue(
+  balance: number | null | undefined,
+  minPayment: number | null | undefined,
+): number {
+  const min = Math.max(0, minPayment ?? 0);
+  if (balance == null) return min;
+  return Math.min(min, Math.max(0, balance));
+}
+
 export function annualInterest(
   balance: number | null | undefined,
   apr: number | null | undefined,

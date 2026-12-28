@@ -23,8 +23,19 @@ URL-driven** so month switching re-renders every widget with no client state; (2
 - **Cash on hand** — `getCashOnHand(monthEnd)`: latest `account_balances` snapshot ≤ month-end per
   Checking/Savings account; sum by type; shows "—" + a "Record them" link when none exists.
 - **Credit cards owed / Loans outstanding** — both from `getLiabilityAccounts(monthEnd)` (one
-  query, split by `accountType`). Derived: available = limit − owed, utilization, monthly interest
-  (`monthlyInterest`), min payments. Cards only render when such accounts exist.
+  query, split by `accountType`). Derived: monthly interest (`monthlyInterest`) and min payments.
+  Cards only render when such accounts exist.
+  - **Limits, available credit and utilization count open cards only** (`creditStanding`,
+    `lib/spending-power.ts`) — the same cards Spending power counts, per card and floored, so the
+    two tiles cannot disagree. A closed card's limit used to pad "Available" and dilute
+    utilization. The owed headline still includes every card: a closed card's balance is debt.
+  - **Min/mo is what is due, not what a statement once asked for** (`minimumDue`, `lib/debt.ts`):
+    `min(recorded minimum, balance)`, so a card at $0 or in credit adds nothing. The recorded
+    minimum outlives the balance; summing it raw overstated the tile. `/debts` uses the same helper.
+- **Two cash figures, two names.** The Cash on hand tile is the balances as last recorded
+  (`getCashOnHand`). Safe to spend starts from those balances carried forward through every
+  transaction since, pending included (`getRolledCashOnHand`), and labels its row "Cash after
+  recent activity". They used to share the label "Cash on hand" while showing different numbers.
 - **Bill stats** (this month) — from `getInstances(selected.id)`: billed = Σ instance amount, paid =
   Σ where status is settled (from `statusConfig`), outstanding = billed − paid.
 - **Income vs outgoing** — `getCashflowByPeriod()` groups `transactions` by period + direction,
