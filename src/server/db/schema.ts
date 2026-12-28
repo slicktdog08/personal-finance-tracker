@@ -152,6 +152,70 @@ export const importBatches = mysqlTable("import_batches", {
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`),
 });
 
+// The original files behind the numbers: imported statement PDFs and hand-uploaded documents
+// (tax forms, loan papers). Metadata only — the bytes are encrypted by the app and live in the
+// document store (local disk or S3) under `storageKey`. See planning/features/documents.md.
+export const documents = mysqlTable(
+  "documents",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    // Of the plaintext: dedups re-uploads and is checked on every read.
+    sha256: char("sha256", { length: 64 }).notNull(),
+    storageBackend: varchar("storage_backend", { length: 16 }).notNull(), // local | s3
+    storageKey: varchar("storage_key", { length: 255 }).notNull(),
+    // The file's own data key, encrypted under DOCUMENT_ENCRYPTION_KEY.
+    wrappedKey: varchar("wrapped_key", { length: 128 }).notNull(),
+    byteSize: int("byte_size").notNull(),
+    mimeType: varchar("mime_type", { length: 64 }).notNull(),
+    originalFilename: varchar("original_filename", { length: 255 }).notNull(),
+    title: varchar("title", { length: 255 }).notNull(),
+    kind: varchar("kind", { length: 16 }).notNull().default("other"),
+    accountId: int("account_id").references(() => accounts.id, { onDelete: "set null" }),
+    institution: varchar("institution", { length: 64 }),
+    periodStart: date("period_start", { mode: "string" }),
+    periodEnd: date("period_end", { mode: "string" }),
+    taxYear: smallint("tax_year"),
+    notes: text("notes"),
+    source: varchar("source", { length: 16 }).notNull(), // import | upload | backfill
+    // pending = stored while an import preview is open; swept if the import never commits.
+    status: varchar("status", { length: 16 }).notNull().default("stored"),
+    createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: timestamp("updated_at")
+      .default(sql`CURRENT_TIMESTAMP`)
+      .onUpdateNow(),
+  },
+  (t) => [
+    uniqueIndex("uq_documents_sha256").on(t.sha256),
+    index("idx_documents_account").on(t.accountId),
+    index("idx_documents_period_end").on(t.periodEnd),
+    index("idx_documents_status").on(t.status, t.createdAt),
+  ],
+);
+
+// One row per account a statement document covers, with the import batch it produced (null
+// when that import inserted nothing new).
+export const documentStatements = mysqlTable(
+  "document_statements",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    documentId: int("document_id")
+      .notNull()
+      .references(() => documents.id, { onDelete: "cascade" }),
+    accountId: int("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    importBatchId: int("import_batch_id").references(() => importBatches.id, { onDelete: "set null" }),
+    periodStart: date("period_start", { mode: "string" }),
+    periodEnd: date("period_end", { mode: "string" }),
+    createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`),
+  },
+  (t) => [
+    uniqueIndex("uq_docstmt_doc_acct").on(t.documentId, t.accountId),
+    index("idx_docstmt_acct").on(t.accountId, t.periodEnd),
+    index("idx_docstmt_batch").on(t.importBatchId),
+  ],
+);
+
 // Individual bank transactions.
 export const transactions = mysqlTable(
   "transactions",
@@ -1013,6 +1077,8 @@ export type Bill = typeof bills.$inferSelect;
 export type Account = typeof accounts.$inferSelect;
 export type BillInstance = typeof billInstances.$inferSelect;
 export type ImportBatch = typeof importBatches.$inferSelect;
+export type DocumentRow = typeof documents.$inferSelect;
+export type DocumentStatement = typeof documentStatements.$inferSelect;
 export type Transaction = typeof transactions.$inferSelect;
 export type CategoryMapping = typeof categoryMappings.$inferSelect;
 export type BillStatusRow = typeof billStatuses.$inferSelect;

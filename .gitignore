@@ -61,6 +61,8 @@ next-env.d.ts
 /planning/projects/
 # Catch-all for anything else personal: real statements, exports, notes, fixtures
 /private/
+# Documents vault on local storage (DOCUMENT_STORAGE=local): encrypted, but still yours
+/data/
 # Your own terms for scripts/check-private.sh (account last-4s, card names, employer...)
 /.private-patterns
 
