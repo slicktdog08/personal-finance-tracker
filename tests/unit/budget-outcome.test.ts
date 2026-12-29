@@ -71,3 +71,15 @@ describe("budgetOutcome", () => {
     assert.equal(o.netChange, 900);
   });
 });
+
+describe("budgetOutcome — debt payments no line claimed", () => {
+  test("an unlinked debt payment comes off the leftover: the cash left even though no line counted it", () => {
+    const lines = [{ kind: "category", label: "Gas", planned: 1000, actual: 1000 }];
+    const without = budgetOutcome({ ...base, plannedIncome: 1000, actualIncome: 1000, lines });
+    const withUnlinked = budgetOutcome({ ...base, plannedIncome: 1000, actualIncome: 1000, lines, unassignedDebt: 80 });
+    assert.equal(without.leftover, 0);
+    assert.equal(withUnlinked.leftover, -80);
+    assert.equal(withUnlinked.outcome, -80);
+    assert.equal(withUnlinked.debt.unassigned, 80);
+  });
+});

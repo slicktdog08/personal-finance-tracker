@@ -83,7 +83,7 @@ export default async function MonthPage({
     );
   }
   const [instances, statuses, payments, billNames, txPage, categoryOptions, rules, allPeriods, accounts, openWithdrawals] = data;
-  const { rows: txRows, total: txTotal, page: txPageNo, pageSize: txPageSize, pages: txPages, sumDebit, sumCredit, sumNet } = txPage;
+  const { rows: txRows, total: txTotal, page: txPageNo, pageSize: txPageSize, pages: txPages, sumDebit, sumCredit, sumNet, sumMoved } = txPage;
   const navPeriods = allPeriods.map((x) => ({ label: x.label, pretty: prettyPeriod(x.year, x.month) })).reverse(); // oldest -> newest
 
   const rows = instances.map((i) => ({
@@ -192,6 +192,7 @@ export default async function MonthPage({
             sumDebit,
             sumCredit,
             sumNet,
+            sumMoved,
           }}
         />
       </section>

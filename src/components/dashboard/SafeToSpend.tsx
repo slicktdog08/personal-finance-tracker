@@ -41,7 +41,14 @@ export function SafeToSpend({ projection: p, className }: { projection: CashProj
           }
         />
         <div className="grid gap-2.5 text-sm min-w-0 w-full sm:w-auto sm:min-w-[220px] sm:flex-[0_1_280px]">
-          <Row label="Cash on hand" value={<Money value={p.start} kind="neutral" />} />
+          {/* Not the Cash on hand tile's figure: that one is the balances as last recorded. This is
+              those balances carried forward through every transaction since, pending included —
+              so the row is named for what it is instead of sharing a label with a different number. */}
+          <Row
+            label="Cash after recent activity"
+            title="Your recorded balances, carried forward through every transaction since, pending ones included. The Cash on hand tile shows the balances as last recorded."
+            value={<Money value={p.start} kind="neutral" />}
+          />
           <Row label="Set aside for goals" value={<Money value={-sp.reserved} kind="muted" />} />
           <Row label="Bills & plan to the low" value={<Money value={-toLow} kind="muted" />} />
           <hr className="border-line" />
@@ -52,9 +59,9 @@ export function SafeToSpend({ projection: p, className }: { projection: CashProj
   );
 }
 
-function Row({ label, value, strong }: { label: string; value: React.ReactNode; strong?: boolean }) {
+function Row({ label, value, strong, title }: { label: string; value: React.ReactNode; strong?: boolean; title?: string }) {
   return (
-    <div className={`flex items-baseline justify-between gap-4 ${strong ? "font-semibold text-fg" : ""}`}>
+    <div title={title} className={`flex items-baseline justify-between gap-4 ${strong ? "font-semibold text-fg" : ""}`}>
       <span className={strong ? "" : "text-fg-2"}>{label}</span>
       <span className="text-right">{value}</span>
     </div>

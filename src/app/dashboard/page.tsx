@@ -36,6 +36,7 @@ import {
   getCashflowByPeriod,
   getCategorySpend,
   getCategorySpendByPeriods,
+  getDebtRepaymentSummary,
   getCategoryRows,
   getCashOnHand,
   getLiabilityAccounts,
@@ -68,11 +69,12 @@ import { isSnowballDebt, projectPayoff } from "@/server/lib/budget";
 import { cardRebalanceFrom, rebalancePlans } from "@/server/lib/card-rebalance";
 import { ensureCurrentPeriods } from "@/server/periods";
 import { formatMoney, toNum } from "@/server/lib/money";
-import { monthlyInterest } from "@/server/lib/debt";
+import { minimumDue, monthlyInterest } from "@/server/lib/debt";
 import { computeVitals, yearToDate } from "@/server/lib/dashboard-vitals";
-import { spendingPower } from "@/server/lib/spending-power";
+import { creditStanding, spendingPower } from "@/server/lib/spending-power";
 import { windowStartLabel } from "@/server/lib/trends";
 import { countNewInsights, latestCheckin, listInsights } from "@/server/lib/advisor/store";
+import { isNonSpendingCategory } from "@/server/lib/spending";
 import {
   prettyPeriod,
   shortMonthLabel,
@@ -218,6 +220,8 @@ export default async function DashboardPage({
     .map((p) => p.label)
     .reverse();
   const earlierSpend = await getCategorySpendByPeriods(trendLabels.filter((l) => l !== selected.label));
+  // Payments to cards and loans: never spending, so shown beside In / Out rather than inside Out.
+  const debtRepayment = await getDebtRepaymentSummary(selected.label);
   const spendByMonth = trendLabels.map((l) => (l === selected.label ? catSpend : (earlierSpend.get(l) ?? [])));
   const activeGoals = goals.filter((g) => g.status !== "archived");
   // Cash projection needs a budget AND a recorded cash balance; shown only while the month is
@@ -287,14 +291,25 @@ export default async function DashboardPage({
 
   // ---- Credit standing (as of end of selected month): balance owed vs limit + interest ----
   const creditOwed = creditAccounts.reduce((s, a) => s + (toNum(a.balance) ?? 0), 0);
-  const creditLimitTotal = creditAccounts.reduce((s, a) => s + (toNum(a.creditLimit) ?? 0), 0);
-  const creditAvailable = creditLimitTotal - creditOwed;
-  const creditUtil = creditLimitTotal > 0 ? (creditOwed / creditLimitTotal) * 100 : null;
+  // Limits, available credit and utilization count OPEN cards only — the same cards Spending
+  // power counts, so the two tiles agree. A closed card's limit is not credit you can use.
+  const creditCards = creditAccounts.map((a) => ({
+    id: a.id,
+    name: a.label || a.institution || `··${a.accountNumber.slice(-4)}`,
+    active: a.active,
+    balance: toNum(a.balance),
+    creditLimit: toNum(a.creditLimit),
+  }));
+  const standing = creditStanding(creditCards);
+  const creditLimitTotal = standing.limit;
+  const creditAvailable = standing.available;
+  const creditUtil = standing.utilization;
   const creditInterest = creditAccounts.reduce(
     (s, a) => s + (monthlyInterest(toNum(a.balance), toNum(a.apr)) ?? 0),
     0,
   );
-  const creditMinPayment = creditAccounts.reduce((s, a) => s + (toNum(a.minPayment) ?? 0), 0);
+  // What is due, not what a statement once asked for: a card at $0 or in credit owes no minimum.
+  const creditMinPayment = creditAccounts.reduce((s, a) => s + minimumDue(toNum(a.balance), toNum(a.minPayment)), 0);
   const hasRecordedCredit = creditAccounts.some((a) => a.balance != null);
   const creditAsOf = creditAccounts.reduce<string | null>(
     (m, a) => (a.asOf && (!m || a.asOf > m) ? a.asOf : m),
@@ -334,7 +349,7 @@ export default async function DashboardPage({
     if (bal != null) debtOwed += Math.max(0, bal);
     const mi = monthlyInterest(bal, toNum(d.apr));
     if (mi != null) debtMonthlyInterest += mi;
-    debtMinPayment += toNum(d.minPayment) ?? 0;
+    debtMinPayment += minimumDue(bal, toNum(d.minPayment));
   }
   const debtAsOf = loanAccounts.reduce<string | null>(
     (m, d) => (d.asOf && (!m || d.asOf > m) ? d.asOf : m),
@@ -459,7 +474,10 @@ export default async function DashboardPage({
 
   const selPretty = prettyPeriod(selected.year, selected.month);
 
-  const pendingDebits = pendingTxns.filter((t) => t.direction === "Debit").reduce((s, t) => s + (toNum(t.amount) ?? 0), 0);
+  // Pending SPENDING: a pending transfer or card payment is money moving, not a charge.
+  const pendingDebits = pendingTxns
+    .filter((t) => t.direction === "Debit" && !isNonSpendingCategory(t.category) && t.transferPartnerId == null)
+    .reduce((s, t) => s + (toNum(t.amount) ?? 0), 0);
   const pendingCredits = pendingTxns.filter((t) => t.direction === "Credit").reduce((s, t) => s + (toNum(t.amount) ?? 0), 0);
 
   // ---- Today's band: safe to spend + the next week (current month only, needs a projection) ----
@@ -673,7 +691,7 @@ export default async function DashboardPage({
           vitals={vitals}
           cash={hasRecordedCash ? cashTotal : null}
           utilization={hasRecordedCredit ? creditUtil : null}
-          creditOwed={creditOwed}
+          creditOwed={standing.owed}
           creditLimit={creditLimitTotal}
           interest={debtInterest}
         />
@@ -682,16 +700,7 @@ export default async function DashboardPage({
 
   // Spending power: cash on hand plus the unused credit on open cards — the capacity to pay for
   // something today, before bills (that's Safe to spend). Needs a cash balance or a card limit.
-  const power = spendingPower(
-    cashTotal,
-    creditAccounts.map((a) => ({
-      id: a.id,
-      name: a.label || a.institution || `··${a.accountNumber.slice(-4)}`,
-      active: a.active,
-      balance: toNum(a.balance),
-      creditLimit: toNum(a.creditLimit),
-    })),
-  );
+  const power = spendingPower(cashTotal, creditCards);
   const pace = await pacePromise;
   if (pace) add("pace", "Spending pace", <PaceCard data={pace} />);
 
@@ -1068,6 +1077,24 @@ export default async function DashboardPage({
               <Money value={income - outgoing} sign="always" kind={income - outgoing >= 0 ? "income" : "over"} className="text-lg font-semibold" />
             </div>
           </div>
+        )}
+        {/* Debt payments sit outside In / Out: the purchases they settle were counted when made. */}
+        {debtRepayment.paid > 0 && (
+          <p className="text-xs text-fg-3">
+            <Money value={debtRepayment.paid} kind="neutral" /> to cards and loans, not counted in Out
+            {debtRepayment.coveredCharges > 0 && (
+              <>
+                {" · "}
+                <Money value={debtRepayment.coveredCharges} kind="neutral" /> covered this month&apos;s card charges
+              </>
+            )}
+            {debtRepayment.paydown > 0 && (
+              <>
+                {" · "}
+                <Money value={debtRepayment.paydown} kind="neutral" /> paid down earlier balances
+              </>
+            )}
+          </p>
         )}
 
         {/* Bills — every status as one segmented bar. */}

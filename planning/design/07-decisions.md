@@ -109,6 +109,31 @@ Locked 2026-09-20 (see [../features/budget.md](../features/budget.md)).
 - **Sliders on desktop, steppers on phones** for every money amount (`AmountControl`). The user
   found sliders better on desktop and unusable on mobile.
 
+## D10 — One definition of spending; debt payments are never spending
+Locked 2026-12-23 (see [../features/transfers.md](../features/transfers.md),
+[../features/budget.md](../features/budget.md)).
+- **Spending is filed once, at purchase time, in the purchase's own category.** Nothing that
+  happens to the money afterward is spending again.
+- **Money that only moves is neither spending nor income**: `Transfer`, `Debt Repayment`,
+  `Investing`, `Savings` (`NON_SPENDING_CATEGORIES`). One constant, one SQL condition
+  (`spendingCond`), one pure helper (`lib/spending.ts`). No total writes its own category filter.
+- **No part of a card or loan payment is spending**, whichever balance it lands on. The part that
+  pays back this month's card purchases settles spending already filed this month; the part that
+  pays down a balance carried in settles spending filed in an earlier month (or debt that predates
+  the app's history, which belongs to no tracked month). The split is still shown — "$X covered
+  this month's charges, $Y paid down earlier balances" — as information, not as a filing decision.
+  The earlier rule (count the paydown part as a `Debt Repayment` spending category) double-counted
+  across the month boundary: buy on the 29th, pay on the 3rd, and both months showed it.
+- **Interest and fees are the cost of debt and are spending**, filed when the bank posts them. A
+  liability whose statements don't produce interest rows shows no cost until they do.
+- **Everything else nets per category** (debits − credits). A positive net is that category's
+  spending; a negative net is income. So a refund lowers the category it refunds instead of
+  raising income, and **a month's outgoing is exactly the sum of its category chart**. Income,
+  outgoing, the budget's actuals and the MCP tools all read the same per-category nets.
+- **Totals over a deliberate selection stay literal.** The Transactions strip leaves moves out
+  only when nothing narrower than a month is filtering the list; a category, search, account or
+  bill-linked filter sums exactly what is listed.
+
 ## Still needed from user before Phase 1
 - [ ] `DATABASE_MIGRATION_URL` (privileged) and/or runtime `DATABASE_URL`.
 - [ ] Confirm DB name `personal_billing` (or supply preferred name).

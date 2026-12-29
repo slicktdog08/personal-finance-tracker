@@ -34,9 +34,20 @@ links, unlinks, marks/unmarks, or dismisses a suggestion. A month filter scopes 
   category flag. Two mechanisms: `transactions.category = "Transfer"` (drives exclusion) and
   `transactions.transfer_partner_id` (self-FK; both rows point at each other, symmetric).
 - **Exclusion keys off the category flag, not the link.** A one-sided flagged transfer (partner
-  never imported) is *still* excluded from cashflow. The reused SQL condition is `notTransferCond`
-  (`queries.ts`): `(category IS NULL OR category <> 'Transfer')`, applied in top-spend/deposit,
-  cashflow, category-spend, and recurring-suggestion queries.
+  never imported) is *still* excluded. Since 2026-12-23 (decision D10) the flag is not `Transfer`
+  alone but every category that only moves money — `NON_SPENDING_CATEGORIES` in
+  `constants/enums.ts`: `Transfer`, `Debt Repayment`, `Investing`, `Savings`. The one SQL condition
+  is `spendingCond` (`queries.ts`): `(category IS NULL OR category NOT IN (…))`, used by cashflow,
+  category spend, top-spend/deposit, the pending total and the Transactions strip; the pure twin
+  is `isNonSpendingCategory` (`lib/spending.ts`). `notTransferCond` survives only where "not a
+  transfer" is really what is meant (payroll detection, recurring suggestions).
+- **A card payment is the textbook case.** The bank reports it as a debit on checking (usually
+  filed `Debt Repayment`) and a credit on the card (usually `Transfer`). Before D10 the checking
+  leg counted as outgoing and the card leg didn't, so the payment was spending unless the pair
+  happened to be linked here. Now both legs are out either way.
+- **Linking keeps a non-spending category.** `linkTransfer` used to rewrite both legs to
+  `Transfer`, which pulled a linked card payment out of the debt-repayment figures. A leg already
+  filed under a non-spending category keeps it; anything else becomes `Transfer` as before.
 - **Matching predicate**: equal absolute `amount` + opposite `direction` + **different account** +
   within `windowDays` (default **4**). Amount is always positive magnitude; greedy nearest-date
   pairing with a `used` set so each txn matches once.
@@ -62,8 +73,10 @@ links, unlinks, marks/unmarks, or dismisses a suggestion. A month filter scopes 
 ## How to extend it
 - **Loosen/extend matching** (fuzzy amounts, description similarity, different window): edit the
   pure `detectTransfers` in `src/server/lib/transfers.ts` (has an `opts` bag; unit-testable).
-- **Exclude transfers from a new aggregate**: reuse the `notTransferCond` pattern from
-  `queries.ts`.
+- **Exclude moves from a new aggregate**: use `spendingCond` (and `pieceSpendingCond` for split
+  parts) from `queries.ts`. Don't write a new category list.
+- **A new kind of money that only moves**: add its category to `NON_SPENDING_CATEGORIES`. Every
+  total picks it up.
 - **New action** (e.g. bulk-confirm suggestions): add a `"use server"` fn in
   `actions/transfers.ts` following `linkTransfer`'s atomic transaction + `refresh()`.
 

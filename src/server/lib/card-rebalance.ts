@@ -13,7 +13,10 @@
 //   - not made yet → the month's starting balance (the payoff is still to come, on top of this)
 //   - made         → where the plan leaves the card: start + interest − planned. Otherwise the
 //                    bulk payment would hide every charge made after it.
-// "Made" = payments linked to the card's bill this month reach the planned amount.
+// "Made" = the month's PAYOFF reaches the planned amount: payments beyond the minimum that are
+// not just paying back what was charged to the card this month (debtLineProgress's `actual`).
+// Gross payments used to decide this, so a card you charged $600 to and paid $600 back flipped
+// to its post-payoff target and asked for the whole planned payoff as a "rebalance".
 //
 //   today  = balance + pending − pendingPayments
 //   target = planPaid ? start + interest − planned : start      (never below 0)
@@ -59,6 +62,11 @@ export interface RebalancePlan {
   apr: number | null;
   /** Every payment linked to the card's bill this month (BudgetLineRow.paid). */
   paid: number;
+  /**
+   * How much of `paid` counted toward the plan: the minimum plus payoff beyond the month's new
+   * charges (BudgetLineRow.actual). This decides `planPaid`; when it isn't known, `paid` does.
+   */
+  payoff?: number;
 }
 
 export interface CardRebalanceRow extends CardRebalanceInput {
@@ -115,7 +123,7 @@ export function cardRebalance(cards: CardRebalanceInput[]): CardRebalance {
     const now = round2(balance + c.pending - pendingPayments);
     const change = round2(now - c.start);
     const expected = expectedBalance(c.start, c.plan);
-    const planPaid = expected != null && c.plan!.paid >= c.plan!.planned;
+    const planPaid = expected != null && (c.plan!.payoff ?? c.plan!.paid) >= c.plan!.planned;
     const target = Math.max(0, planPaid ? expected! : c.start);
     const owe = round2(Math.max(0, now - target));
     rows.push({ ...c, start: c.start, balance, bankBalance, pendingPayments, now, change, expected, planPaid, target, owe });
@@ -198,14 +206,14 @@ export function cardRebalanceFrom(
   );
 }
 
-/** Per-card plans from a budget's debt lines (BudgetLineRow carries planned, paid and apr). */
+/** Per-card plans from a budget's debt lines (BudgetLineRow carries planned, paid, actual and apr). */
 export function rebalancePlans(
-  lines: { kind: string; accountId: number | null; planned: number; paid: number; apr: number | null }[],
+  lines: { kind: string; accountId: number | null; planned: number; paid: number; actual?: number; apr: number | null }[],
 ): Map<number, RebalancePlan> {
   const out = new Map<number, RebalancePlan>();
   for (const l of lines) {
     if (l.kind !== "debt" || l.accountId == null) continue;
-    out.set(l.accountId, { planned: l.planned, apr: l.apr, paid: l.paid });
+    out.set(l.accountId, { planned: l.planned, apr: l.apr, paid: l.paid, payoff: l.actual });
   }
   return out;
 }

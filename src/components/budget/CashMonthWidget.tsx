@@ -91,8 +91,14 @@ export function CashMonthWidget({
   const dim = Number(end.slice(8, 10));
   const anchor = today && today >= start && today <= end ? today : last?.date ?? null;
   const elapsed = anchor ? Number(anchor.slice(8, 10)) : 0;
-  const expected = spendPlanned > 0 && elapsed > 0 ? (spendPlanned * elapsed) / dim : null;
-  const paceDelta = expected != null ? spendActual - expected : null;
+  // Pace is about everyday spending. Rent and the other once-a-month bills an envelope covers come
+  // out of BOTH sides: spread evenly they made a month read "ahead of pace" from the day rent was
+  // paid. Same rule the projection uses for its own pace (paidBillsInLines).
+  const billsPlanned = focusMonth?.billsInLines ?? 0;
+  const everydayPlanned = Math.max(0, spendPlanned - billsPlanned);
+  const everydayActual = Math.max(0, spendActual - (focusMonth?.paidBillsInLines ?? 0));
+  const expected = everydayPlanned > 0 && elapsed > 0 ? (everydayPlanned * elapsed) / dim : null;
+  const paceDelta = expected != null ? everydayActual - expected : null;
 
   return (
     <section className="mp-card p-5 max-md:p-3.5 md:p-6 space-y-6">
@@ -307,7 +313,8 @@ export function CashMonthWidget({
           <p>
             {expected != null && paceDelta != null ? (
               <>
-                {formatMoney(spendActual)} spent by day {elapsed}; on plan you&apos;d be at {formatMoney(expected)} —{" "}
+                {formatMoney(everydayActual)} spent by day {elapsed}
+                {billsPlanned > 0 ? ", bills aside" : ""}; on plan you&apos;d be at {formatMoney(expected)} —{" "}
                 <strong className={paceDelta > 1 ? "text-over" : "text-income"}>
                   {paceDelta > 1 ? `${formatMoney(paceDelta)} ahead of pace` : paceDelta < -1 ? `${formatMoney(-paceDelta)} under pace` : "right on pace"}
                 </strong>
