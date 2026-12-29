@@ -6,12 +6,12 @@ import { DeltaBars } from "@/components/charts/DeltaBars";
 import { Sparkline } from "@/components/charts/Sparkline";
 import { MetricExplorer, type MetricSeries } from "@/components/trends/MetricExplorer";
 import { Card, EmptyState, Glyph, Money, PageHeader, StatTile } from "@/components/ds";
-import { getAccountBalanceTrends, getBalanceTrends, getCashflowByPeriod, getCategoryRows, getCategorySpendByPeriods, getDailyBalanceTrends, netWorthOf } from "@/server/queries";
+import { getAccountBalanceTrends, getBalanceTrends, getCashflowByPeriod, getCategoryRows, getCategorySpendByPeriods, getDailyBalanceTrends } from "@/server/queries";
 import { formatMoney, toNum } from "@/server/lib/money";
 import { currentPeriodLabel, shortMonthLabel } from "@/server/lib/period";
 import { todayIso } from "@/server/lib/pay-schedule";
 import { ensureDataPeriods } from "@/server/periods";
-import { autoBucket, BUCKETS, shortDayLabel, bucketEnds, bucketFlows, bucketKey, bucketLedger, bucketName, cumulativeNet, flowTotals, monthlyLedger, seriesStats, windowStartLabel, type Bucket, type FlowMonth, type TrendMonth } from "@/server/lib/trends";
+import { autoBucket, BUCKETS, comparableNetWorth, shortDayLabel, bucketEnds, bucketFlows, bucketKey, bucketLedger, bucketName, cumulativeNet, flowTotals, monthlyLedger, seriesStats, windowStartLabel, type Bucket, type FlowMonth, type TrendMonth } from "@/server/lib/trends";
 import { CASH_ACCOUNT_TYPES, RETIREMENT_ACCOUNT_TYPES } from "@/constants/enums";
 
 export const dynamic = "force-dynamic";
@@ -78,8 +78,7 @@ export default async function TrendsPage({ searchParams }: { searchParams: Promi
   const hasLoans = months.some((t) => t.loans != null);
   const hasRetirement = months.some((t) => t.retirement !== 0);
   const hasAssets = months.some((t) => t.assets !== 0);
-  const comparableNet = (t: TrendMonth) =>
-    t.cash == null || (hasCredit && t.credit == null) || (hasLoans && t.loans == null) ? null : netWorthOf(t);
+  const comparableNet = comparableNetWorth(months);
   const labels = months.map((t) => shortMonthLabel(t.label));
   const net = months.map((t, i) => ({ label: labels[i], value: comparableNet(t) }));
 

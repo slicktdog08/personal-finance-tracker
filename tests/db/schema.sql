@@ -38,9 +38,13 @@ CREATE TABLE `account_balances` (
   `credit_limit` decimal(12,2) DEFAULT NULL,
   `apr` decimal(5,2) DEFAULT NULL,
   `min_payment` decimal(10,2) DEFAULT NULL,
+  `voided_at` timestamp NULL DEFAULT NULL,
+  `void_reason` varchar(255) DEFAULT NULL,
+  `replaced_by_id` int(11) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_ab_acct` (`account_id`),
   KEY `idx_ab_date` (`as_of`),
+  KEY `idx_ab_replaced_by` (`replaced_by_id`),
   CONSTRAINT `account_balances_account_id_accounts_id_fk` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON DELETE NO ACTION ON UPDATE NO ACTION
 ) ENGINE=InnoDB AUTO_INCREMENT=281 DEFAULT CHARSET=utf8mb4;
 /*!40101 SET character_set_client = @saved_cs_client */;

@@ -1,6 +1,6 @@
 import { after, before, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "@/server/db";
 import { accountBalances, accounts, syncAccounts, syncEnrollments, syncRuns, transactions } from "@/server/db/schema";
 import { SyncProviderError } from "@/server/lib/sync/provider";
@@ -124,12 +124,12 @@ describe("first sync", () => {
     const c3 = rows.find((r) => r.externalId === "c3")!;
     assert.equal(c3.pending, true);
 
-    const bal = await db.select().from(accountBalances).where(eq(accountBalances.accountId, f.checkingId));
+    const bal = await db.select().from(accountBalances).where(and(eq(accountBalances.accountId, f.checkingId), isNull(accountBalances.voidedAt)));
     assert.equal(bal.length, 1);
     assert.equal(bal[0].balance, "480.25");
     assert.equal(bal[0].asOf, TODAY);
     assert.match(bal[0].note ?? "", /Synced from e2efake \(available\)/);
-    const cbal = await db.select().from(accountBalances).where(eq(accountBalances.accountId, f.creditId));
+    const cbal = await db.select().from(accountBalances).where(and(eq(accountBalances.accountId, f.creditId), isNull(accountBalances.voidedAt)));
     assert.equal(cbal[0].balance, "1234.56");
     assert.match(cbal[0].note ?? "", /ledger/);
 
@@ -147,7 +147,7 @@ describe("first sync", () => {
     assert.ok(sa.lastSyncedAt);
   });
 
-  test("a second identical run inserts nothing and updates the same-day balance row", async () => {
+  test("a second identical run inserts nothing and supersedes the same-day balance row", async () => {
     fake.txns.set(CHK, [
       txn({ externalId: "c1", externalAccountId: CHK, txnDate: daysAgo(2), description: "E2E-RULE LUNCH", amount: 15 }),
       txn({ externalId: "c2", externalAccountId: CHK, txnDate: daysAgo(1), description: "PAYROLL", amount: 1000, direction: "Credit" }),
@@ -162,14 +162,14 @@ describe("first sync", () => {
     assert.equal(s.expired, 0);
     // Later runs use the window, not sync_from.
     assert.equal(fake.rangeByAccount.get(CHK)!.startDate, daysAgo(10));
-    const bal = await db.select().from(accountBalances).where(eq(accountBalances.accountId, f.checkingId));
+    const bal = await db.select().from(accountBalances).where(and(eq(accountBalances.accountId, f.checkingId), isNull(accountBalances.voidedAt)));
     assert.equal(bal.length, 1);
     assert.equal(bal[0].balance, "470.00");
   });
 
   test("records the card's credit limit; a later null or 0 never replaces it", async () => {
     const cardLimit = async () => {
-      const rows = await db.select().from(accountBalances).where(eq(accountBalances.accountId, f.creditId));
+      const rows = await db.select().from(accountBalances).where(and(eq(accountBalances.accountId, f.creditId), isNull(accountBalances.voidedAt)));
       assert.equal(rows.length, 1);
       return rows[0].creditLimit;
     };
@@ -188,7 +188,7 @@ describe("first sync", () => {
     // Cash accounts never get a limit, even if a provider sends one.
     fake.balances.set(CHK, { ledger: 500, available: 470, limit: 250 });
     await runSync({ trigger: "cli", enrollmentDbId });
-    const [chk] = await db.select().from(accountBalances).where(eq(accountBalances.accountId, f.checkingId));
+    const [chk] = await db.select().from(accountBalances).where(and(eq(accountBalances.accountId, f.checkingId), isNull(accountBalances.voidedAt)));
     assert.equal(chk.creditLimit, null);
   });
 });
@@ -315,7 +315,7 @@ describe("dry run, lock, errors", () => {
     assert.equal((await fakeRows()).length, before);
     const [run] = await db.select().from(syncRuns).where(eq(syncRuns.id, s.runId!));
     assert.equal(run.dryRun, true);
-    const bal = await db.select().from(accountBalances).where(eq(accountBalances.accountId, f.checkingId));
+    const bal = await db.select().from(accountBalances).where(and(eq(accountBalances.accountId, f.checkingId), isNull(accountBalances.voidedAt)));
     assert.notEqual(bal[0].balance, "1.00");
   });
 

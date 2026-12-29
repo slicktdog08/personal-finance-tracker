@@ -1,6 +1,6 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/server/db";
 import { accountBalances, accounts } from "@/server/db/schema";
 import { moveAccountBalances } from "@/server/actions/accounts";
@@ -13,7 +13,7 @@ let f: Fixtures;
 let otherId: number;
 const ids: Record<string, number> = {};
 
-const balancesOn = (id: number) => db.select().from(accountBalances).where(eq(accountBalances.accountId, id)).orderBy(accountBalances.asOf);
+const balancesOn = (id: number) => db.select().from(accountBalances).where(and(eq(accountBalances.accountId, id), isNull(accountBalances.voidedAt))).orderBy(accountBalances.asOf);
 
 before(async () => {
   f = await setupFixtures();
@@ -70,11 +70,15 @@ describe("moving balance snapshots between accounts", () => {
     assert.deepEqual((await balancesOn(f.creditId)).map((b) => b.note), ["b", "kept"]);
   });
 
-  test("replacing deletes the destination's snapshot on that date", async () => {
+  test("replacing voids the destination's snapshot on that date and links it to the moved one", async () => {
     const res = await moveAccountBalances([ids.c], otherId, f.creditId, "replace");
     assert.ok(res.ok);
     assert.equal(res.replaced, 1);
     assert.deepEqual((await balancesOn(f.creditId)).map((b) => b.note), ["b", "c"]);
     assert.deepEqual((await balancesOn(otherId)).map((b) => b.note), ["a"]);
+    const [kept] = await db.select().from(accountBalances).where(eq(accountBalances.id, ids.kept));
+    assert.ok(kept.voidedAt);
+    assert.equal(kept.balance, "50.00");
+    assert.equal(kept.replacedById, ids.c);
   });
 });

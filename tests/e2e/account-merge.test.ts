@@ -1,6 +1,6 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { db } from "@/server/db";
 import { accountAliases, accountBalances, accounts, categoryMappings, transactions } from "@/server/db/schema";
 import { createAccount, mergeAccount, previewAccountMerge } from "@/server/actions/accounts";
@@ -28,7 +28,7 @@ const importAs = async (accountNumber: string, txns: typeof OLD_STATEMENT, filen
 };
 const accountByNumber = async (n: string) => (await db.select().from(accounts).where(eq(accounts.accountNumber, n)))[0];
 const txnsOn = (id: number) => db.select().from(transactions).where(eq(transactions.accountId, id));
-const balancesOn = (id: number) => db.select().from(accountBalances).where(eq(accountBalances.accountId, id)).orderBy(accountBalances.asOf);
+const balancesOn = (id: number) => db.select().from(accountBalances).where(and(eq(accountBalances.accountId, id), isNull(accountBalances.voidedAt))).orderBy(accountBalances.asOf);
 
 before(async () => {
   f = await setupFixtures();
@@ -83,6 +83,10 @@ describe("merging a reissued card's old account into the current one", () => {
     assert.equal((await txnsOn(f.creditId)).length, 2);
     // The kept account's reading wins on the shared day; the older snapshot comes across.
     assert.deepEqual((await balancesOn(f.creditId)).map((b) => b.balance), ["500.00", "520.00", "530.00"]);
+    // The other same-day reading is kept, voided and linked to the one that stands.
+    const [voided] = await db.select().from(accountBalances).where(and(eq(accountBalances.accountId, f.creditId), isNotNull(accountBalances.voidedAt)));
+    assert.equal(voided.balance, "0.00");
+    assert.equal(voided.replacedById, (await balancesOn(f.creditId))[1].id);
     const [alias] = await db.select().from(accountAliases).where(eq(accountAliases.accountNumber, OLD));
     assert.equal(alias.accountId, f.creditId);
     // An account-locked rule would have cascade-deleted with the old account.

@@ -1,16 +1,17 @@
 import "server-only";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { fail, money, money0, ok } from "./result";
+import { dailyRow, fail, money, money0, ok } from "./result";
 import { bulkSetCategory } from "@/server/actions/categorize";
 import { bulkSetStatus } from "@/server/actions/bills";
 import { addContribution } from "@/server/actions/goals";
 import { setBudgetTarget, updateBudgetLine } from "@/server/actions/budget";
 import { createTransaction, updateTransaction, updateTransactionNotes } from "@/server/actions/transactions";
 import { setTransactionSplits } from "@/server/actions/splits";
-import { addAccountBalance, createLiabilityAccount, updateAccount } from "@/server/actions/accounts";
+import { addAccountBalance, correctAccountBalance, createLiabilityAccount, updateAccount, voidAccountBalance } from "@/server/actions/accounts";
 import {
   getAccounts,
+  getBalanceHistory,
   getBudgetView,
   getCategoryOptionsRich,
   getGoalsWithProgress,
@@ -22,7 +23,8 @@ import { accounts, billInstances, budgetLines, transactions } from "@/server/db/
 import { eq, inArray } from "drizzle-orm";
 import { todayIso } from "@/server/lib/pay-schedule";
 import { toNum } from "@/server/lib/money";
-import { ACCOUNT_TYPES, LIABILITY_ACCOUNT_TYPES } from "@/constants/enums";
+import { snapshotAccount, type SnapshotEdit } from "@/server/lib/balance-ledger";
+import { ACCOUNT_TYPES, BALANCE_SOURCES, LIABILITY_ACCOUNT_TYPES } from "@/constants/enums";
 import { getAdvisorProfile, saveAdvisorProfile } from "./advisor-context";
 
 // Every write here is additive or a status/label flip the UI can undo. Deletes, imports,
@@ -31,6 +33,40 @@ import { getAdvisorProfile, saveAdvisorProfile } from "./advisor-context";
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("ISO date YYYY-MM-DD.");
+
+type SnapshotRow = Extract<SnapshotEdit, { ok: true }>["before"];
+const snapshotView = (r: SnapshotRow) => ({
+  snapshotId: r.id,
+  balance: money0(r.balance),
+  creditLimit: money(r.creditLimit),
+  apr: money(r.apr),
+  minPayment: money(r.minPayment),
+  source: r.source ?? "unknown",
+  note: r.note,
+  voided: r.voidedAt != null,
+  voidReason: r.voidReason,
+  replacedById: r.replacedById,
+});
+
+// Runs a snapshot edit and reports it with that date's chart totals on either side.
+async function editSnapshot(snapshotId: number, edit: () => Promise<SnapshotEdit>) {
+  const account = await snapshotAccount(snapshotId);
+  if (!account) return fail(`No balance snapshot with id ${snapshotId}.`, { hint: "Snapshot ids come from get_balance_history." });
+  const totals = async () => dailyRow((await getBalanceHistory(account.asOf, account.asOf)).daily[0]);
+  const dailyBefore = await totals();
+  const res = await edit();
+  if (!res.ok) return fail(res.error, res.extra);
+  return ok({
+    accountId: account.accountId,
+    account: account.label ?? account.accountNumber,
+    asOf: account.asOf,
+    before: snapshotView(res.before),
+    after: snapshotView(res.after),
+    ...(res.replacement ? { replacement: snapshotView(res.replacement) } : {}),
+    dailyBefore,
+    dailyAfter: await totals(),
+  });
+}
 
 export function registerWriteTools(server: McpServer) {
   server.registerTool(
@@ -314,7 +350,7 @@ export function registerWriteTools(server: McpServer) {
       const accounts = await getAccounts();
       const account = accounts.find((a) => a.id === accountId);
       if (!account) return fail(`No account with id ${accountId}.`, { known: accounts.map((a) => ({ accountId: a.id, label: a.label, type: a.accountType })) });
-      await addAccountBalance(accountId, balance, asOf ?? todayIso(), note ?? null, creditLimit ?? null, apr ?? null, minPayment ?? null);
+      await addAccountBalance(accountId, balance, asOf ?? todayIso(), note ?? null, creditLimit ?? null, apr ?? null, minPayment ?? null, BALANCE_SOURCES.advisor);
       return ok({
         recorded: true,
         account: account.label ?? account.accountNumber,
@@ -327,6 +363,43 @@ export function registerWriteTools(server: McpServer) {
       });
     },
   );
+
+  server.registerTool(
+    "correct_balance_snapshot",
+    {
+      title: "Correct a balance snapshot",
+      description:
+        "Fix a wrong balance snapshot. The old row is voided (kept, never deleted) and a replacement with the same account, date, credit limit, APR and minimum payment is added and linked to it. Get `snapshotId` and its current balance from `get_balance_history`; pass that balance as `expectedBalance`, and nothing changes if it no longer matches or the row is already voided. The correction outranks bank sync, and sync and imports leave that account and date alone afterwards. Later days that carried the old balance forward change too. Returns the snapshot and that date's daily totals before and after. Ask the user before calling.",
+      inputSchema: z.object({
+        snapshotId: z.number().int(),
+        expectedBalance: z.number().describe("The balance the snapshot holds now."),
+        newBalance: z.number().describe("The right balance (credit/loan: amount OWED)."),
+        reason: z.string().trim().min(1).max(240),
+      }),
+      annotations: WRITE,
+    },
+    async ({ snapshotId, expectedBalance, newBalance, reason }) =>
+      editSnapshot(snapshotId, () => correctAccountBalance(snapshotId, expectedBalance, newBalance, reason)),
+  );
+
+  server.registerTool(
+    "void_balance_snapshot",
+    {
+      title: "Void or restore a balance snapshot",
+      description:
+        "Take a balance snapshot out of every figure without deleting it (a duplicate, or a reading that should never have been recorded). The account then uses that date's next-best snapshot, or carries the previous one forward. `undo: true` restores a voided row; if it was replaced by a correction that is still active, void the correction first. While a date has a voided snapshot, bank sync and imports won't record that account's balance for it, so voiding today's pauses its sync balance until tomorrow. Pass the snapshot's balance as `expectedBalance`; nothing changes if it doesn't match. Returns the snapshot and that date's daily totals before and after. Ask the user before calling.",
+      inputSchema: z.object({
+        snapshotId: z.number().int(),
+        expectedBalance: z.number().describe("The balance the snapshot holds."),
+        reason: z.string().trim().min(1).max(255),
+        undo: z.boolean().default(false),
+      }),
+      annotations: WRITE,
+    },
+    async ({ snapshotId, expectedBalance, reason, undo }) =>
+      editSnapshot(snapshotId, () => voidAccountBalance(snapshotId, expectedBalance, reason, undo)),
+  );
+
   server.registerTool(
     "update_transaction",
     {
@@ -478,7 +551,7 @@ export function registerWriteTools(server: McpServer) {
       }
       const asOf = input.asOf ?? todayIso();
       if (input.balance !== undefined) {
-        await addAccountBalance(id, input.balance, asOf, "Opening balance", input.creditLimit ?? null, input.apr ?? null, input.minPayment ?? null);
+        await addAccountBalance(id, input.balance, asOf, "Opening balance", input.creditLimit ?? null, input.apr ?? null, input.minPayment ?? null, BALANCE_SOURCES.advisor);
       }
 
       const [row] = await db.select().from(accounts).where(eq(accounts.id, id)).limit(1);

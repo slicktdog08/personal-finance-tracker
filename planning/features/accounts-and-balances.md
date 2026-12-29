@@ -36,8 +36,8 @@ everything else (Checking/Savings/Other) → `/accounts`. Changing type moves it
 Shared by `getCashOnHand` / `getLiabilityAccounts`:
 1. Select accounts of the type set.
 2. Pull `account_balances` with optional `as_of <= asOf` (no `asOf` = "now").
-3. Order `desc(as_of), desc(id)` — newest first, `id` tiebreaks same-date snapshots (last inserted
-   wins; there is **no unique constraint** on `(accountId, asOf)`).
+3. Skip voided rows and order by date, with the one that counts leading its date (there is **no
+   unique constraint** on `(accountId, asOf)`; see "Same-day priority" below).
 4. First row per `accountId` = latest snapshot; null when none on/before `asOf`.
 
 **Carry-forward**: rates rarely change, so a newer snapshot may record only `balance` and omit
@@ -45,6 +45,24 @@ Shared by `getCashOnHand` / `getLiabilityAccounts`:
 freshest non-null value seen while scanning newest-first — an omitted APR doesn't blank the
 display. `getBalanceTrends` applies the same as-of logic per month-end for the dashboard sparklines
 (loan balances clamped ≥0).
+
+## Same-day priority, voids and corrections
+- **Every read** of `account_balances` goes through `liveSnapshots` (`lib/balance-ledger.ts`) or
+  `orderSnapshots`/`effectiveSnapshots` (`lib/balance-priority.ts`). Don't order by `id` yourself.
+- **Priority**: rows are taken in the order recorded and the latest wins, except that sync, CSV and
+  statement figures never displace a manual, advisor or unknown one. An `adjustBalance` row
+  (`transaction`) replaces the balance it was computed from, and holds the date only if that did.
+- **Nothing is deleted or overwritten.** `voided_at` + `void_reason` is a soft delete;
+  `replaced_by_id` points a corrected or superseded row at its replacement. Delete in the app, a
+  merge, a move with "replace", a statement refresh and a later same-day sync all void.
+- **Held dates**: where someone voided or corrected a snapshot, sync and imports don't write that
+  account and date again (`heldDates`). Superseded rows don't hold a date.
+- **Source** (`BALANCE_SOURCES`): every writer sets it. NULL is a row from before that and reads
+  as "unknown". Before 0038 sync edited a hand-entered same-day row in place and kept its note, so
+  an unknown row's figure may be the bank's.
+- MCP: `get_balance_history`, `correct_balance_snapshot`, `void_balance_snapshot`.
+  `scripts/balance-report.ts` prints the same history read-only, plus any date where the priority
+  rule differs from the old "highest id wins".
 
 ## Edge cases / gotchas
 - **`transactions.net_amount` is unreliable** (~48% wrong sign) — never `SUM(net_amount)`. This

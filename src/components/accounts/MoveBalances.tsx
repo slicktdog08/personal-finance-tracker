@@ -34,6 +34,9 @@ const last4 = (a: MoveAccountChoice) => `··${a.accountNumber.slice(-4)}`;
 const SOURCE_LABEL: Record<string, string> = {
   [BALANCE_SOURCES.statement]: "Statement",
   [BALANCE_SOURCES.statementDaily]: "Daily",
+  [BALANCE_SOURCES.sync]: "Synced",
+  [BALANCE_SOURCES.advisor]: "Advisor",
+  [BALANCE_SOURCES.transaction]: "Adjusted",
 };
 
 /**

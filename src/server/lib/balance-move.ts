@@ -1,7 +1,8 @@
 import "server-only";
 import { db } from "@/server/db";
 import { accounts, accountBalances } from "@/server/db/schema";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { voidSnapshots } from "@/server/lib/balance-ledger";
 
 // Moving some of one account's balance history onto another — the selective cousin of merging
 // (lib/account-merge.ts). Each row of account_balances is one dated snapshot: balance, credit
@@ -18,7 +19,7 @@ export type BalanceMoveResult =
       moved: number[];
       /** Left on the source: the destination already had that date and `skip` was chosen. */
       skipped: number;
-      /** The destination's own snapshots deleted to make way (`replace`). */
+      /** The destination's own snapshots voided to make way (`replace`). */
       replaced: number;
     }
   | { ok: false; error: string };
@@ -42,7 +43,7 @@ export async function moveBalanceSnapshots(
       const rows = await tx
         .select({ id: accountBalances.id, asOf: accountBalances.asOf })
         .from(accountBalances)
-        .where(and(eq(accountBalances.accountId, fromId), inArray(accountBalances.id, unique)));
+        .where(and(eq(accountBalances.accountId, fromId), inArray(accountBalances.id, unique), isNull(accountBalances.voidedAt)));
       if (rows.length !== unique.length) {
         return { ok: false, error: "Some of those balances have changed since the page loaded. Reload and try again." };
       }
@@ -51,7 +52,7 @@ export async function moveBalanceSnapshots(
       const clashing = await tx
         .select({ id: accountBalances.id, asOf: accountBalances.asOf })
         .from(accountBalances)
-        .where(and(eq(accountBalances.accountId, intoId), inArray(accountBalances.asOf, dates)));
+        .where(and(eq(accountBalances.accountId, intoId), inArray(accountBalances.asOf, dates), isNull(accountBalances.voidedAt)));
       const clashDates = new Set(clashing.map((c) => c.asOf));
 
       let move = rows;
@@ -59,7 +60,9 @@ export async function moveBalanceSnapshots(
       let replaced = 0;
       if (clashing.length) {
         if (conflict === "replace") {
-          await tx.delete(accountBalances).where(inArray(accountBalances.id, clashing.map((c) => c.id)));
+          for (const c of clashing) {
+            await voidSnapshots(tx, [c.id], "Replaced by a balance moved from another account", rows.find((r) => r.asOf === c.asOf)!.id);
+          }
           replaced = clashing.length;
         } else {
           move = rows.filter((r) => !clashDates.has(r.asOf));

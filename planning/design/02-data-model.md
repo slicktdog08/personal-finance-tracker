@@ -114,9 +114,13 @@ the latest snapshot with `as_of <= asOf` per account (`getCashOnHand`, `getCredi
 | credit_limit | DECIMAL(12,2) NULL | credit accounts only; NULL for cash accounts |
 | as_of | DATE NOT NULL | snapshot date |
 | note | VARCHAR(255) NULL | |
-| created_at | TIMESTAMP | |
+| source | VARCHAR(24) NULL | `BALANCE_SOURCES`; NULL = unknown (older rows) |
+| created_at | TIMESTAMP | when it was recorded; breaks same-day ties |
+| voided_at | TIMESTAMP NULL | soft delete: every reader skips the row (`0038`) |
+| void_reason | VARCHAR(255) NULL | |
+| replaced_by_id | INT NULL | the row that corrected or superseded this one |
 
-Index on `account_id`, `as_of`. Added in `0001_add_lookups_and_balances.sql`; `credit_limit`
+Index on `account_id`, `as_of`, `replaced_by_id`. Added in `0001_add_lookups_and_balances.sql`; `credit_limit`
 added in `0005_add_credit_limit.sql`.
 
 ## `transactions`
