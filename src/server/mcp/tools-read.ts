@@ -191,7 +191,8 @@ export function registerReadTools(server: McpServer) {
           monthlyInterest: money0(debts.reduce((s, d) => s + (d.monthlyInterest ?? 0), 0)),
           creditUtilization: creditLimit > 0 ? Math.round((creditUsed / creditLimit) * 1000) / 10 : null,
         },
-        netCashPosition: money0(cashTotal + pocket.closing - debtTotal),
+        // cashTotal already includes the wallet, so pocketCash must not be added again.
+        netCashPosition: money0(cashTotal - debtTotal),
         liquid: {
           cash: liquid.cash,
           investments: liquid.investments,
