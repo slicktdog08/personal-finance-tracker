@@ -978,16 +978,21 @@ export async function getAssets() {
 }
 export type AssetWithValues = Awaited<ReturnType<typeof getAssets>>[number];
 
-/** Latest balance of every Retirement-type account (null when none recorded). */
-export async function getRetirementAccounts() {
+/**
+ * Latest balance of every retirement and investment account (null when none recorded), as of a
+ * point in time: the latest snapshot on or before `asOf`, or the latest on record without it.
+ */
+export async function getRetirementAccounts(asOf?: string) {
   await requireSession();
   const accts = await db
-    .select({ id: accounts.id, label: accounts.label, institution: accounts.institution, accountNumber: accounts.accountNumber, active: accounts.active })
+    .select({ id: accounts.id, label: accounts.label, institution: accounts.institution, accountNumber: accounts.accountNumber, accountType: accounts.accountType, active: accounts.active })
     .from(accounts)
     .where(inArray(accounts.accountType, [...RETIREMENT_ACCOUNT_TYPES]))
     .orderBy(asc(accounts.label));
   if (!accts.length) return [];
-  const bals = (await liveSnapshots(inArray(accountBalances.accountId, accts.map((a) => a.id)))).reverse();
+  const conds: SQL[] = [inArray(accountBalances.accountId, accts.map((a) => a.id))];
+  if (asOf) conds.push(lte(accountBalances.asOf, asOf));
+  const bals = (await liveSnapshots(and(...conds))).reverse();
   const latest = new Map<number, { balance: string; asOf: string }>();
   for (const b of bals) if (!latest.has(b.accountId)) latest.set(b.accountId, b);
   return accts.map((a) => ({ ...a, balance: toNum(latest.get(a.id)?.balance ?? null), asOf: latest.get(a.id)?.asOf ?? null }));

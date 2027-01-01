@@ -25,6 +25,7 @@ import { AdvisorCard } from "@/components/dashboard/AdvisorCard";
 import { Investments } from "@/components/dashboard/Investments";
 import { YearToDate } from "@/components/dashboard/YearToDate";
 import { SpendingPower } from "@/components/dashboard/SpendingPower";
+import { LiquidFunds } from "@/components/dashboard/LiquidFunds";
 import { PaceCard } from "@/components/dashboard/PaceCard";
 import { computePace, paceCardData } from "@/server/pace";
 import { DashboardGrid, type DashboardWidget } from "@/components/dashboard/DashboardGrid";
@@ -72,6 +73,7 @@ import { formatMoney, toNum } from "@/server/lib/money";
 import { minimumDue, monthlyInterest } from "@/server/lib/debt";
 import { computeVitals, yearToDate } from "@/server/lib/dashboard-vitals";
 import { creditStanding, spendingPower } from "@/server/lib/spending-power";
+import { liquidTotal } from "@/server/lib/liquid";
 import { windowStartLabel } from "@/server/lib/trends";
 import { countNewInsights, latestCheckin, listInsights } from "@/server/lib/advisor/store";
 import { isNonSpendingCategory } from "@/server/lib/spending";
@@ -172,6 +174,7 @@ export default async function DashboardPage({
     liabilityStart,
     advisor,
     investAccounts,
+    investAtMonthEnd,
     holdings,
     lastMonthBudget,
     focus,
@@ -205,6 +208,8 @@ export default async function DashboardPage({
       .catch(() => null),
     // Per-account and per-holding detail is the latest on record — about now, like payday.
     isCurrentMonth ? getRetirementAccounts() : Promise.resolve([]),
+    // The same accounts as the viewed month ended, for the liquid total — dated like cash on hand.
+    getRetirementAccounts(monthEnd),
     isCurrentMonth ? getInvestmentHoldings() : Promise.resolve([]),
     // Is last month still open? Closing it out freezes the plan and writes the outcome report.
     isCurrentMonth ? getBudgetCloseState(windowStartLabel(selected.label, 2)) : Promise.resolve(null),
@@ -715,6 +720,21 @@ export default async function DashboardPage({
       </Card>,
     );
   }
+
+  // Liquid total: cash plus brokerage and crypto. Without any of those it would only repeat Cash on
+  // hand, so the widget waits for one with a balance.
+  const liquid = liquidTotal(
+    cashTotal,
+    investAtMonthEnd.map((a) => ({ ...a, name: a.label || a.institution || `··${a.accountNumber.slice(-4)}` })),
+  );
+  if (liquid.accounts.length > 0)
+    add(
+      "liquid",
+      "Liquid total",
+      <Card>
+        <LiquidFunds data={liquid} cashAsOf={cashAsOf} />
+      </Card>,
+    );
 
   // What the cards have grown by since the 1st — about today, so only on the current month.
   if (rebalance && (rebalance.rows.length || rebalance.missing.length))

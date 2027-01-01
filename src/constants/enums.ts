@@ -251,6 +251,9 @@ export const LIABILITY_ACCOUNT_TYPES: readonly string[] = ["Credit", "Loan"];
 // reason: its balance is a market value (holdings + uninvested cash), not money to budget with.
 // Trades inside it are not transactions — see planning/features/pdf-import.md.
 export const RETIREMENT_ACCOUNT_TYPES: readonly string[] = ["Retirement", "Investment"];
+// The part of that bucket that could be sold for cash without an early-withdrawal penalty. Adds to
+// the "Liquid total" (server/lib/liquid.ts) — still never to cash on hand / safe-to-spend.
+export const LIQUID_INVESTMENT_ACCOUNT_TYPES: readonly string[] = ["Investment"];
 
 // ---- Investment trades & positions --------------------------------------------------------
 // investment_trades.kind — which way the holding moved. "other" covers events with no buy/sell

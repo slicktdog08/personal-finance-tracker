@@ -191,3 +191,11 @@ checking activity clears: `cash − card rebalance − net pending on checking a
 pending deposits), current month only, and only when a checking account has pending rows. A pending
 card payment from checking is already off the card's rebalance (`pendingPayments`), so stacking the
 two counts it once. The supporting figures gain a "Pending checking" entry.
+
+## Liquid total (2027-01-01)
+
+`liquidTotal` (`src/server/lib/liquid.ts`, unit-tested) = cash on hand + accounts of type
+`Investment` (brokerage, crypto), each at its latest snapshot <= month-end. `Retirement` accounts
+are left out. Widget `liquid`, shown only when an investment account has a balance; the MCP
+`get_financial_snapshot` returns the same figure as `liquid`. It is a market value before taxes and
+settlement time, so it never feeds cash on hand, Safe to spend, Spending power or the budget.

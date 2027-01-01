@@ -37,6 +37,7 @@ import {
 import { getFinancialFocus } from "@/server/focus";
 import { FINANCIAL_FOCUS_META } from "@/constants/enums";
 import { monthlyInterest } from "@/server/lib/debt";
+import { liquidTotal } from "@/server/lib/liquid";
 import { projectPayoff } from "@/server/lib/budget";
 import { resolvePaydays, todayIso } from "@/server/lib/pay-schedule";
 import { monthBounds, parsePeriodLabel } from "@/server/lib/period";
@@ -112,7 +113,7 @@ export function registerReadTools(server: McpServer) {
     {
       title: "Financial snapshot",
       description:
-        "One-call overview of where things stand right now: cash by account, pocket cash, every liability with balance/APR/minimum and this month's interest cost, unsettled bills for the current month, savings goals, next payday, and the uncategorized-transaction backlog. Use before answering any 'how am I doing' question.",
+        "One-call overview of where things stand right now: cash by account, pocket cash, `liquid` (cash plus brokerage and crypto, before taxes and market moves; retirement excluded), every liability with balance/APR/minimum and this month's interest cost, unsettled bills for the current month, savings goals, next payday, and the uncategorized-transaction backlog. Use before answering any 'how am I doing' question.",
       inputSchema: z.object({ period: periodArg }),
       annotations: READ_ONLY,
     },
@@ -133,7 +134,7 @@ export function registerReadTools(server: McpServer) {
       ]);
 
       // Owned but not spendable — net worth only, never cash.
-      const retirement = retirementAccts.map((a) => ({ accountId: a.id, label: a.label, institution: a.institution, balance: money(a.balance), asOf: a.asOf }));
+      const retirement = retirementAccts.map((a) => ({ accountId: a.id, label: a.label, institution: a.institution, type: a.accountType, balance: money(a.balance), asOf: a.asOf }));
       const retirementTotal = retirement.reduce((s, a) => s + (a.balance ?? 0), 0);
       const ownedAssets = assetRows.map((a) => ({ assetId: a.id, name: a.name, kind: a.kind, value: money(a.value), asOf: a.asOf }));
       const assetsTotal = ownedAssets.reduce((s, a) => s + (a.value ?? 0), 0);
@@ -147,6 +148,11 @@ export function registerReadTools(server: McpServer) {
         asOf: a.asOf,
       }));
       const cashTotal = cashAccounts.reduce((s, a) => s + (a.balance ?? 0), 0);
+
+      const liquid = liquidTotal(
+        cashTotal,
+        retirementAccts.map((a) => ({ ...a, name: a.label || a.institution || `Account ${a.id}` })),
+      );
 
       const debts = liabilities
         .filter((l) => l.active)
@@ -186,7 +192,13 @@ export function registerReadTools(server: McpServer) {
           creditUtilization: creditLimit > 0 ? Math.round((creditUsed / creditLimit) * 1000) / 10 : null,
         },
         netCashPosition: money0(cashTotal + pocket.closing - debtTotal),
-        retirement: { accounts: retirement, total: money0(retirementTotal), note: "Not spendable; counts toward net worth only." },
+        liquid: {
+          cash: liquid.cash,
+          investments: liquid.investments,
+          total: liquid.total,
+          note: "Cash plus brokerage and crypto at market value. Selling can trigger taxes and take days to settle, so budget from `cash`, not this. Excludes retirement accounts.",
+        },
+        retirement: { accounts: retirement, total: money0(retirementTotal), note: "Not cash on hand; counts toward net worth. The Investment-type accounts here are also in `liquid`, so never add the two." },
         assets: { items: ownedAssets, total: money0(assetsTotal), note: "Resale value; not spendable; counts toward net worth only." },
         netWorth: money0(cashTotal + retirementTotal + assetsTotal - debtTotal),
         bills: bills

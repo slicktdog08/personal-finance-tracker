@@ -69,7 +69,7 @@ export function Investments({
               {yearDelta >= 0 ? "Up" : "Down"} <Money value={Math.abs(yearDelta)} kind="neutral" whole /> over twelve months, contributions included
             </>
           ) : (
-            "Not spendable. Counted in net worth only."
+            "Not cash on hand. Counted in net worth."
           )
         }
       />
