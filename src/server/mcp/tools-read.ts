@@ -401,7 +401,7 @@ export function registerReadTools(server: McpServer) {
     {
       title: "List bills",
       description:
-        "Every bill instance for a month with amount, due day, status and whether that status counts as settled (money gone). Includes cancelled rows flagged `cancelled`. Use the `instanceId` with `set_bill_status`.",
+        "Every bill instance for a month with amount, due day, status and whether that status counts as settled (money gone). Includes cancelled rows flagged `cancelled`. Use the `instanceId` with `set_bill_status` and `set_bill_amount`.",
       inputSchema: z.object({
         period: periodArg,
         onlyOutstanding: z.boolean().default(false).describe("Drop settled and cancelled bills."),

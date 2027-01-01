@@ -7,8 +7,8 @@ month go?", "What's my fastest path out of debt?"
 - **17 read tools:** snapshot, month summaries, spending and balance trends, daily balance history, debts and payoff
   projections, card rebalancing, cash projection, budget, goals, transaction search, bank-sync
   status and pending charges.
-- **17 write tools that only add or edit, never delete:** categorizing, splits, bill links
-  and statuses, goal contributions, budget lines, adding and editing transactions (notes
+- **18 write tools that only add or edit, never delete:** categorizing, splits, bill links,
+  statuses and amounts, goal contributions, budget lines, adding and editing transactions (notes
   included), adding debt accounts, editing or archiving accounts, recording, correcting or voiding balances, and running a bank
   sync.
   Claude has to say exactly what will change and wait for your OK.

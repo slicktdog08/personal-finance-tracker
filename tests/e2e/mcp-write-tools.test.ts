@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { and, eq, like } from "drizzle-orm";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { db } from "@/server/db";
-import { accountBalances, accounts, categories, periods, transactions } from "@/server/db/schema";
+import { accountBalances, accounts, billInstances, categories, periods, transactions } from "@/server/db/schema";
 import { createTransaction } from "@/server/actions/transactions";
 import { registerWriteTools } from "@/server/mcp/tools-write";
 import { assertLocalDatabase, closePool } from "./helpers";
@@ -40,6 +40,7 @@ async function cleanup() {
   const [p] = await db.select({ id: periods.id }).from(periods).where(and(eq(periods.year, Y), eq(periods.month, M)));
   if (p) {
     await db.delete(transactions).where(eq(transactions.periodId, p.id));
+    await db.delete(billInstances).where(eq(billInstances.periodId, p.id));
     await db.delete(periods).where(eq(periods.id, p.id));
   }
   await db.delete(categories).where(eq(categories.name, CATEGORY));
@@ -136,5 +137,34 @@ describe("create_debt_account / update_account", () => {
     assert.equal(r.isError, true);
     const rows = await db.select().from(accounts).where(eq(accounts.label, "[e2e] MCP Loan"));
     assert.equal(rows.length, 0);
+  });
+});
+
+describe("set_bill_amount", () => {
+  test("changes only the chosen instance's amount", async () => {
+    const label = `${Y}-0${M}`;
+    const [found] = await db.select({ id: periods.id }).from(periods).where(and(eq(periods.year, Y), eq(periods.month, M)));
+    const periodId = found?.id ?? (await db.insert(periods).values({ year: Y, month: M, label }).$returningId())[0].id;
+    const [{ id }] = await db.insert(billInstances).values({ periodId, name: "[e2e] MCP Bill", amount: "100.00", status: "Unpaid", dueDay: 5 }).$returningId();
+    const [{ id: otherId }] = await db.insert(billInstances).values({ periodId, name: "[e2e] MCP Other Bill", amount: "50.00", status: "Unpaid" }).$returningId();
+
+    const r = await call("set_bill_amount", { instanceId: id, amount: 120.55 });
+    assert.equal(r.isError, false);
+    assert.equal(r.body.before.amount, 100);
+    assert.equal(r.body.after.amount, 120.55);
+    assert.equal(r.body.after.period, label);
+
+    const [row] = await db.select().from(billInstances).where(eq(billInstances.id, id));
+    assert.equal(row.amount, "120.55");
+    assert.equal(row.status, "Unpaid");
+    assert.equal(row.dueDay, 5);
+    const [other] = await db.select().from(billInstances).where(eq(billInstances.id, otherId));
+    assert.equal(other.amount, "50.00");
+  });
+
+  test("refuses an unknown id and invalid amounts", async () => {
+    assert.equal((await call("set_bill_amount", { instanceId: 999999999, amount: 10 })).isError, true);
+    await assert.rejects(call("set_bill_amount", { instanceId: 1, amount: -1 }));
+    await assert.rejects(call("set_bill_amount", { instanceId: 1, amount: 1.234 }));
   });
 });
