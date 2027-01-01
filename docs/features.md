@@ -80,6 +80,9 @@ Claude. [importing.md](importing.md) compares them.
 - **Net worth.** Retirement and investment accounts and assets (a car, a home) count toward
   net worth without muddying your spendable cash. Imported brokerage and crypto statements
   show holdings and trades on the account, and a trade never counts as spending or income.
+- **Liquid total.** Cash on hand plus brokerage and crypto, as its own dashboard widget, for
+  "how much could I get to if I had to?" Retirement accounts stay out, and so do taxes and
+  market moves, which is why cash on hand is still the number budgets use.
 - **Dashboard.** Rearrangeable widgets, with separate layouts for desktop and phone. For any month: cash on hand, total owed, bill status, income vs. spending,
   spending by category, goal progress and trends. Switching months re-renders the whole page
   from that month's data.
