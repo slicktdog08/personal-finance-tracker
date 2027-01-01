@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { dailyRow, fail, money, money0, ok } from "./result";
 import { bulkSetCategory } from "@/server/actions/categorize";
-import { bulkSetStatus } from "@/server/actions/bills";
+import { bulkSetStatus, updateInstance } from "@/server/actions/bills";
 import { addContribution } from "@/server/actions/goals";
 import { setBudgetTarget, updateBudgetLine } from "@/server/actions/budget";
 import { createTransaction, updateTransaction, updateTransactionNotes } from "@/server/actions/transactions";
@@ -19,7 +19,7 @@ import {
   getTransactionsPage,
 } from "@/server/queries";
 import { db } from "@/server/db";
-import { accounts, billInstances, budgetLines, transactions } from "@/server/db/schema";
+import { accounts, billInstances, budgetLines, periods, transactions } from "@/server/db/schema";
 import { eq, inArray } from "drizzle-orm";
 import { todayIso } from "@/server/lib/pay-schedule";
 import { toNum } from "@/server/lib/money";
@@ -176,6 +176,51 @@ export function registerWriteTools(server: McpServer) {
         status: match.name,
         settled: match.isSettled,
         bills: before.map((b) => ({ instanceId: b.id, name: b.name, amount: money0(b.amount), previousStatus: b.status })),
+      });
+    },
+  );
+
+  server.registerTool(
+    "set_bill_amount",
+    {
+      title: "Set bill amount",
+      description:
+        "Change the amount of one bill in one month (e.g. a utility bill that came in higher than planned). Only that month's instance changes: other months, its status and its linked payments stay as they are. `instanceId` comes from `list_bills`. Returns before/after. Ask the user before calling.",
+      inputSchema: z.object({
+        instanceId: z.number().int(),
+        amount: z
+          .number()
+          .min(0)
+          .max(99_999_999.99)
+          .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-4, "Use at most two decimal places.")
+          .describe("New amount in dollars, e.g. 120.5."),
+      }),
+      annotations: { ...WRITE, idempotentHint: true },
+    },
+    async ({ instanceId, amount }) => {
+      const read = async () =>
+        (
+          await db
+            .select({
+              instanceId: billInstances.id,
+              name: billInstances.name,
+              period: periods.label,
+              amount: billInstances.amount,
+              status: billInstances.status,
+            })
+            .from(billInstances)
+            .innerJoin(periods, eq(periods.id, billInstances.periodId))
+            .where(eq(billInstances.id, instanceId))
+            .limit(1)
+        )[0];
+      const before = await read();
+      if (!before) return fail(`No bill instance with id ${instanceId}.`, { hint: "Instance ids come from list_bills." });
+
+      await updateInstance(instanceId, { amount }, "/settings/bills");
+      const after = await read();
+      return ok({
+        before: { ...before, amount: money(before.amount) },
+        after: { ...after, amount: money(after.amount) },
       });
     },
   );

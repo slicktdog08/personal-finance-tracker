@@ -123,8 +123,8 @@ this?", "How did this month go?", "What's my fastest path out of debt?"
 - **17 read tools:** snapshot, month summaries, spending and balance trends, daily balance history, debts and payoff
   projections, card rebalancing, cash projection, budget, goals, transaction search, bank-sync
   status and pending charges.
-- **17 write tools that only add or edit, never delete:** categorize (one-off or with a saved
-  rule), split, link transactions to a bill, update bill status, add a goal contribution, adjust
+- **18 write tools that only add or edit, never delete:** categorize (one-off or with a saved
+  rule), split, link transactions to a bill, update bill status or amount, add a goal contribution, adjust
   a budget line, set a debt target, add or edit a transaction (including its note), add a debt
   account, edit or archive an account, record, correct or void a balance, update the advisor profile, run a bank
   sync. Claude has to tell you exactly what will change and wait for your OK.
